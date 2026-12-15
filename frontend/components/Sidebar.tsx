@@ -24,7 +24,8 @@ import {
   FolderKanban,
   UserCog,
   Crown,
-  CalendarCheck
+  CalendarCheck,
+  Database
 } from 'lucide-react';
 import { WisBeesLogo } from './WisBeesLogo';
 
@@ -54,12 +55,16 @@ export function Sidebar({ user, mobileOpen, setMobileOpen }: SidebarProps) {
 
   const roleDepts: string[] = assignedRoles.map((r: any) => r.department || '').filter(Boolean);
   const roleTitles: string[] = assignedRoles.map((r: any) => r.title || '').filter(Boolean);
+  const managedDepts: string[] = Array.isArray(user?.managed_departments) ? user.managed_departments : [];
   const primaryDept = user?.department || '';
+  const managedDeptPrimary = user?.managed_department || '';
   const designation = user?.designation || '';
 
   // All relevant department / role tokens combined for robust detection
   const allDeptTokens = [
     primaryDept,
+    managedDeptPrimary,
+    ...managedDepts,
     ...assignedDepts,
     ...deptAccesses,
     ...roleDepts,
@@ -80,7 +85,7 @@ export function Sidebar({ user, mobileOpen, setMobileOpen }: SidebarProps) {
 
   // Detect specific work domains with strict word-boundary matching
   const isDigitalMarketing = hasScope('digital marketing', 'digital', 'marketing', 'seo', 'campaign', 'bulk email');
-  const isEquityResearch = hasScope('ia - research', 'ia', 'research', 'equity', 'equity research', 'investment', 'analyst');
+  const isEquityResearch = hasScope('ia - research', 'ia', 'research', 'equity', 'equity research', 'investment', 'advisory', 'wealth', 'portfolio');
   const isIT = hasScope('it', 'information technology', 'software', 'developer', 'web developer', 'system admin');
   const isWBC = hasScope('wbc', 'consulting', 'client advisory');
   const isWealth = hasScope('wealth', 'wealth management', 'portfolio management');
@@ -289,72 +294,7 @@ export function Sidebar({ user, mobileOpen, setMobileOpen }: SidebarProps) {
                   </div>
                 )}
 
-                {/* 2. Equity Research / IA - Research Work */}
-                {isEquityResearch && (
-                  <div className="pt-4 mt-4 border-t border-[var(--card-border)]">
-                    <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                      Equity Research & Advisory
-                    </div>
-                    <div className="space-y-1">
-                      {(() => {
-                        const perfHref = '/employee/equity-research-work/performance';
-                        const active = pathname === perfHref;
-                        return (
-                          <Link
-                            href={perfHref}
-                            onClick={() => setMobileOpen(false)}
-                            className={`flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-bold transition ${
-                              active
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-extrabold shadow-2xs'
-                                : 'text-[var(--text-secondary)] hover:bg-[var(--hover-bg)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <TrendingUp className={`w-4 h-4 ${active ? 'text-emerald-600' : 'text-[var(--text-muted)]'}`} />
-                            <span className="truncate">Stock Returns Tracker</span>
-                          </Link>
-                        );
-                      })()}
-
-                      {(() => {
-                        const erHref = '/employee/equity-research-work';
-                        const active = pathname === erHref;
-                        return (
-                          <Link
-                            href={erHref}
-                            onClick={() => setMobileOpen(false)}
-                            className={`flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-bold transition ${
-                              active
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-extrabold shadow-2xs'
-                                : 'text-[var(--text-secondary)] hover:bg-[var(--hover-bg)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <BarChart2 className={`w-4 h-4 ${active ? 'text-emerald-600' : 'text-[var(--text-muted)]'}`} />
-                            <span>Research Compiler</span>
-                          </Link>
-                        );
-                      })()}
-
-                      {(() => {
-                        const repHref = '/employee/equity-research-work/report';
-                        const active = pathname === repHref;
-                        return (
-                          <Link
-                            href={repHref}
-                            onClick={() => setMobileOpen(false)}
-                            className={`flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-bold transition ${
-                              active
-                                ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-extrabold shadow-2xs'
-                                : 'text-[var(--text-secondary)] hover:bg-[var(--hover-bg)] hover:text-[var(--text-primary)]'
-                            }`}
-                          >
-                            <FileSpreadsheet className={`w-4 h-4 ${active ? 'text-emerald-600' : 'text-[var(--text-muted)]'}`} />
-                            <span>Report Engine</span>
-                          </Link>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                )}
+                {/* 2. Equity Research / IA - Research Work moved below for shared IA + Admin access */}
 
 
                 {/* 3. IT & Systems Work */}
@@ -446,6 +386,42 @@ export function Sidebar({ user, mobileOpen, setMobileOpen }: SidebarProps) {
                   </div>
                 ))}
               </>
+            )}
+
+            {/* Direct IA / Equity Research Hub (Visible to IA Dept Team, Dept Managers, & Admins) */}
+            {(isEquityResearch || isAdmin) && (
+              <div className="pt-4 mt-4 border-t border-[var(--card-border)]">
+                <div className="px-3 pb-2 text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  IA & Equity Research Hub
+                </div>
+                <div className="space-y-1">
+                  {[
+                    { name: 'Price & Return Tracker', href: '/employee/equity-research-work/performance', icon: TrendingUp },
+                    { name: 'Portfolio Data Management', href: '/employee/equity-research-work/portfolio', icon: Briefcase },
+                    { name: 'Research Compiler', href: '/employee/equity-research-work', icon: BarChart2 },
+                    { name: 'Saved Reports Hub', href: '/employee/equity-research-work/reports', icon: Database },
+                    { name: 'Report Viewer', href: '/employee/equity-research-work/report', icon: FileSpreadsheet },
+                  ].map((item) => {
+                    const active = pathname === item.href;
+                    const Icon = item.icon;
+                    return (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        onClick={() => setMobileOpen(false)}
+                        className={`flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-bold transition ${
+                          active
+                            ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-extrabold shadow-2xs'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--hover-bg)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-emerald-600' : 'text-[var(--text-muted)]'}`} />
+                        <span className="truncate">{item.name}</span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
             )}
 
             {/* Direct Superadmin Django Admin Link */}

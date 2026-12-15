@@ -82,11 +82,25 @@ urlpatterns = [
     path('ia/recommendations/<int:pk>/delete', views.api_stock_recommendation_delete, name='api_stock_recommendation_delete'),
     path('ia/recommendations/calculate', views.api_stock_recommendations_calculate, name='api_stock_recommendations_calculate'),
     path('ia/recommendations/refresh-prices', views.api_stock_recommendations_refresh_prices, name='api_stock_recommendations_refresh_prices'),
+    path('ia/recommendations/sync-from-reports', views.api_stock_recommendations_sync_from_reports, name='api_stock_recommendations_sync_from_reports'),
+    path('ia/recommendations/bulk-import', views.api_stock_recommendations_bulk_import, name='api_stock_recommendations_bulk_import'),
+    path('ia/recommendations/export', views.api_stock_recommendations_export, name='api_stock_recommendations_export'),
 
     # IA (Equity Research Reports Database Storage & History) endpoints
     path('ia/reports', views.api_equity_reports_list, name='api_equity_reports_list'),
     path('ia/reports/save', views.api_equity_report_save, name='api_equity_report_save'),
+    path('ia/reports/bulk-import', views.api_equity_reports_bulk_import, name='api_equity_reports_bulk_import'),
     path('ia/reports/<int:pk>', views.api_equity_report_detail, name='api_equity_report_detail'),
     path('ia/reports/<int:pk>/delete', views.api_equity_report_delete, name='api_equity_report_delete'),
+
+    # IA Portfolio Data Management (Ongoing Equity Research Group Tracker)
+    path('ia/portfolio', views.api_portfolio_list, name='api_portfolio_list'),
+    path('ia/portfolio/create', views.api_portfolio_create, name='api_portfolio_create'),
+    path('ia/portfolio/<int:pk>/update', views.api_portfolio_update, name='api_portfolio_update'),
+    path('ia/portfolio/<int:pk>/delete', views.api_portfolio_delete, name='api_portfolio_delete'),
+    path('ia/portfolio/refresh-prices', views.api_portfolio_refresh_prices, name='api_portfolio_refresh_prices'),
+    path('ia/portfolio/columns', views.api_portfolio_columns, name='api_portfolio_columns'),
+    path('ia/portfolio/import', views.api_portfolio_import, name='api_portfolio_import'),
+    path('ia/portfolio/export', views.api_portfolio_export, name='api_portfolio_export'),
 ]
 

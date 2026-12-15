@@ -38,6 +38,7 @@ import {
   Eye,
 } from 'lucide-react';
 import { getOpsBaseUrl, safeJsonFetch } from '@/lib/api';
+import { EquityResearchTabs } from '@/components/EquityResearchTabs';
 
 // ─── Interfaces & Mode Definitions ───────────────────────────
 interface PeerCol {
@@ -468,8 +469,40 @@ export default function EquityResearchWorkPage() {
             localStorage.setItem('equity_research_report_data', serialized);
           } catch {}
 
-          setSuccessToast(`Restored report dossier for ${d.companyName || d.stockQuery}! You can now edit.`);
-          setTimeout(() => setSuccessToast(''), 4500);
+          // Automatically persist imported report directly in DB
+          (async () => {
+            try {
+              const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+              const token = localStorage.getItem('ops_token');
+              const res = await fetch(`${baseUrl}/ia/reports/save`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${token}`,
+                  'X-User-Auth': token || '',
+                },
+                body: JSON.stringify({
+                  ...d,
+                  source_type: 'json_import',
+                  attached_file_name: file.name,
+                  userName: user?.name || user?.email || 'WisBees Analyst',
+                }),
+              });
+              const result = await res.json();
+              if (res.ok && result.success && result.report_id) {
+                setCurrentReportId(result.report_id);
+                const withId = { ...d, reportId: result.report_id };
+                sessionStorage.setItem('equity_research_report_data', JSON.stringify(withId));
+                localStorage.setItem('equity_research_report_data', JSON.stringify(withId));
+                setSuccessToast(`Imported & saved report for ${d.companyName || d.stockQuery} directly in database (#${result.report_id})!`);
+              } else {
+                setSuccessToast(`Restored report dossier for ${d.companyName || d.stockQuery}!`);
+              }
+            } catch {
+              setSuccessToast(`Restored report dossier for ${d.companyName || d.stockQuery}! You can now edit.`);
+            }
+            setTimeout(() => setSuccessToast(''), 4500);
+          })();
         } catch (err: any) {
           console.error('Error parsing report json:', err);
           alert('Could not parse report file. Please ensure it is a valid JSON dossier.');
@@ -1150,12 +1183,14 @@ export default function EquityResearchWorkPage() {
     setConsensusRows(r => r.map(row => row.id === id ? { ...row, [field]: value } : row));
   };
 
-  // ── Compile & Open Report in Dedicated Page ──
+  // ── Compile, Directly Save to Database & Open Report Page ──
   const handleCompile = () => {
     setCompiling(true);
 
-    const proceed = (finalChartImage: string | null) => {
-      const payload = {
+    const proceed = async (finalChartImage: string | null) => {
+      const payload: any = {
+        report_id: currentReportId,
+        reportId: currentReportId,
         stockQuery: stockQuery.trim(),
         companyName: companyName || stockQuery.replace('.NS', '').replace('.BO', '') || 'Target Company',
         currentPrice: currentPrice || '',
@@ -1180,7 +1215,33 @@ export default function EquityResearchWorkPage() {
         chartImageData: finalChartImage,
         chartImageMaxHeight,
         chartImageWidth,
+        userName: user?.name || user?.email || 'WisBees Analyst',
       };
+
+      // Automatically save generated report directly in the database
+      try {
+        if (payload.stockQuery || payload.companyName) {
+          const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+          const token = localStorage.getItem('ops_token');
+          const res = await fetch(`${baseUrl}/ia/reports/save`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+              'X-User-Auth': token || '',
+            },
+            body: JSON.stringify(payload),
+          });
+          const result = await res.json();
+          if (res.ok && result.success && result.report_id) {
+            payload.reportId = result.report_id;
+            payload.report_id = result.report_id;
+            setCurrentReportId(result.report_id);
+          }
+        }
+      } catch (err) {
+        console.error('Auto-save to DB during compile failed:', err);
+      }
 
       try {
         sessionStorage.setItem('equity_research_report_data', JSON.stringify(payload));
@@ -1243,34 +1304,7 @@ export default function EquityResearchWorkPage() {
     >
 
       {/* ── Top Workspace Navigation Tabs ── */}
-      <div className="flex flex-wrap items-center justify-between gap-4 p-2 bg-slate-100/80 dark:bg-slate-800/80 backdrop-blur-md rounded-2xl border border-slate-200 dark:border-slate-700">
-        <div className="flex items-center gap-1.5 overflow-x-auto py-1">
-          <Link
-            href="/employee/equity-research-work/performance"
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60 transition"
-          >
-            <TrendingUp className="w-4 h-4 text-emerald-500" />
-            <span>Stock Returns & Performance Tracker</span>
-            <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-[10px] text-emerald-700 dark:text-emerald-300 font-extrabold">
-              NEW
-            </span>
-          </Link>
-          <Link
-            href="/employee/equity-research-work"
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-700 text-violet-600 dark:text-violet-400 shadow-sm border border-violet-500/20"
-          >
-            <FileBarChart2 className="w-4 h-4" />
-            <span>Research Dossier Compiler</span>
-          </Link>
-          <Link
-            href="/employee/equity-research-work/report"
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60 transition"
-          >
-            <FileText className="w-4 h-4" />
-            <span>Institutional Report View</span>
-          </Link>
-        </div>
-      </div>
+      <EquityResearchTabs />
 
       {/* ── Page Header ─────────────────────────────────── */}
       <div className="flex items-start justify-between gap-4">
@@ -1302,16 +1336,13 @@ export default function EquityResearchWorkPage() {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={handleSaveReportToDatabase}
-              disabled={savingToDb}
-              title="Save or update this report in the cloud database"
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 transition-colors shadow-xs cursor-pointer disabled:opacity-50"
+            <span
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-[11px] font-bold text-emerald-700 dark:text-emerald-300"
+              title="Every compiled report is saved directly in the database and accessible to the IA department & Admins"
             >
-              <Database className={`w-3.5 h-3.5 ${savingToDb ? 'animate-spin' : ''}`} />
-              {savingToDb ? 'Saving to DB…' : currentReportId ? `Update in DB (#${currentReportId})` : 'Save to DB'}
-            </button>
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {currentReportId ? `Auto-Saved Report #${currentReportId}` : 'Direct DB Auto-Save Active'}
+            </span>
             <button
               type="button"
               onClick={() => {
@@ -2130,7 +2161,7 @@ export default function EquityResearchWorkPage() {
             </div>
           </Card>
 
-          {/* ── Compile & Save Actions ───────────────────────── */}
+          {/* ── Compile & Direct Save Actions ───────────────────────── */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <button
               id="er-compile-btn"
@@ -2141,24 +2172,22 @@ export default function EquityResearchWorkPage() {
                 bg-gradient-to-r from-violet-600 via-indigo-600 to-violet-700
                 hover:from-violet-500 hover:to-indigo-500
                 shadow-lg shadow-violet-500/25
-                transition-all duration-200 active:scale-[0.98] cursor-pointer"
+                transition-all duration-200 active:scale-[0.98] cursor-pointer disabled:opacity-60"
             >
               <FileBarChart2 className="w-5 h-5" />
-              {compiling ? 'Compiling Dossier Report…' : 'Compile Standard Research Report'}
+              {compiling ? 'Compiling & Saving Report…' : currentReportId ? `Compile & Update Report (#${currentReportId})` : 'Compile & Generate Research Report'}
             </button>
 
-            <button
-              type="button"
-              onClick={handleSaveReportToDatabase}
-              disabled={savingToDb}
-              className="flex items-center justify-center gap-2 py-3.5 rounded-xl text-xs font-extrabold text-emerald-700 dark:text-emerald-300
-                bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800
-                hover:bg-emerald-100 dark:hover:bg-emerald-900/50
-                shadow-xs transition-all active:scale-[0.98] cursor-pointer disabled:opacity-50"
+            <Link
+              href="/employee/equity-research-work/reports"
+              className="flex items-center justify-center gap-2 py-3.5 rounded-xl text-xs font-extrabold text-amber-700 dark:text-amber-300
+                bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800
+                hover:bg-amber-100 dark:hover:bg-amber-900/50
+                shadow-xs transition-all active:scale-[0.98] cursor-pointer"
             >
-              <Database className={`w-4 h-4 ${savingToDb ? 'animate-spin' : ''}`} />
-              {savingToDb ? 'Saving to DB…' : currentReportId ? `Update in DB (#${currentReportId})` : 'Save Report to Database'}
-            </button>
+              <Database className="w-4 h-4" />
+              Browse Saved Reports Hub
+            </Link>
           </div>
 
         </div>
@@ -2221,7 +2250,7 @@ export default function EquityResearchWorkPage() {
                   <FolderOpen className="w-10 h-10 text-slate-300 dark:text-slate-600" />
                   <span className="text-sm font-bold text-slate-700 dark:text-slate-300">No Saved Reports Found</span>
                   <p className="text-xs text-slate-400 max-w-sm">
-                    {historySearch ? 'No reports matched your search term.' : 'You have not saved any reports to the database yet. Click "Save to DB" to archive your work.'}
+                    {historySearch ? 'No reports matched your search term.' : 'No reports have been generated yet. Compile a report to automatically store it in the IA database.'}
                   </p>
                 </div>
               ) : (

@@ -27,9 +27,15 @@ import {
   ArrowDownRight,
   Sparkles,
   Layers,
-  ChevronDown
+  ChevronDown,
+  Database,
+  UploadCloud,
+  Download,
+  Table2,
+  LayoutList
 } from 'lucide-react';
 import { api, getOpsBaseUrl } from '@/lib/api';
+import { EquityResearchTabs } from '@/components/EquityResearchTabs';
 
 // ─── Interfaces ───────────────────────────────────────────────────
 interface Recommendation {
@@ -50,6 +56,8 @@ interface Recommendation {
   exit_price: number | null;
   exit_date: string | null;
   notes: string;
+  source_report_id?: number | null;
+  source_report_title?: string | null;
   gain_abs: number;
   return_pct: number;
   target_diff: number;
@@ -64,6 +72,8 @@ interface SummaryStats {
   active_count: number;
   target_hit_count: number;
   avg_return_pct: number;
+  total_portfolio_return_pct?: number;
+  total_return_sum_pct?: number;
   win_rate_pct: number;
   avg_holding_days: number;
   avg_holding_months: number;
@@ -76,7 +86,21 @@ export default function StockPerformanceTrackerPage() {
   const [summary, setSummary] = useState<SummaryStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshingPrices, setRefreshingPrices] = useState(false);
+  const [syncingReports, setSyncingReports] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
+  const [viewMode, setViewMode] = useState<'sheet' | 'detailed'>('sheet');
+  const [sortCol, setSortCol] = useState<'company' | 'picked' | 'today' | 'change'>('company');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+
+  // ── Saved Reports & Bulk Import State ──
+  const [savedReports, setSavedReports] = useState<any[]>([]);
+  const [showBulkModal, setShowBulkModal] = useState(false);
+  const [bulkTab, setBulkTab] = useState<'paste' | 'file'>('paste');
+  const [bulkPasteText, setBulkPasteText] = useState('');
+  const [bulkDefaultDate, setBulkDefaultDate] = useState(new Date().toISOString().split('T')[0]);
+  const [bulkFile, setBulkFile] = useState<File | null>(null);
+  const [importingBulk, setImportingBulk] = useState(false);
+  const bulkFileRef = useRef<HTMLInputElement>(null);
 
   // ── Filters & Controls ──
   const [asOfDate, setAsOfDate] = useState(new Date().toISOString().split('T')[0]);
@@ -89,6 +113,7 @@ export default function StockPerformanceTrackerPage() {
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [formData, setFormData] = useState({
+    source_report_id: '',
     symbol: '',
     company_name: '',
     sector: '',
@@ -153,6 +178,22 @@ export default function StockPerformanceTrackerPage() {
   useEffect(() => {
     fetchPerformanceData();
   }, [asOfDate, statusFilter, typeFilter]);
+
+  useEffect(() => {
+    // Load available Saved Reports for Report-Price linking
+    const loadReports = async () => {
+      try {
+        const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+        const token = localStorage.getItem('ops_token');
+        const res = await fetch(`${baseUrl}/ia/reports`, {
+          headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+        });
+        const data = await res.json();
+        if (res.ok && data.success) setSavedReports(data.reports || []);
+      } catch {}
+    };
+    loadReports();
+  }, []);
 
   // Debounced search
   useEffect(() => {
@@ -278,10 +319,127 @@ export default function StockPerformanceTrackerPage() {
     } catch (e) {}
   };
 
+  const handleSyncFromReports = async () => {
+    try {
+      setSyncingReports(true);
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const res = await fetch(`${baseUrl}/ia/recommendations/sync-from-reports`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'X-User-Auth': token || '',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setToastMessage(data.message || 'Synced stocks & analysis prices from saved reports!');
+        fetchPerformanceData();
+      } else {
+        setToastMessage(data.error || 'Failed to sync from reports');
+      }
+      setTimeout(() => setToastMessage(''), 4000);
+    } catch {
+      setToastMessage('Error syncing from generated reports');
+      setTimeout(() => setToastMessage(''), 4000);
+    } finally {
+      setSyncingReports(false);
+    }
+  };
+
+  const handleBulkImportSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setImportingBulk(true);
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      let res: Response;
+
+      if (bulkTab === 'file') {
+        if (!bulkFile) {
+          setToastMessage('Please choose an Excel (.xlsx) or CSV file.');
+          setImportingBulk(false);
+          return;
+        }
+        const fd = new FormData();
+        fd.append('file', bulkFile);
+        res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+          body: fd,
+        });
+      } else {
+        const lines = bulkPasteText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        if (lines.length === 0) {
+          setToastMessage('Please paste stock rows first.');
+          setImportingBulk(false);
+          return;
+        }
+        const rows = lines.map(line => {
+          const cols = line.includes('\t') ? line.split('\t') : line.split(',');
+          return {
+            company_name: (cols[0] || '').trim(),
+            recommended_price: (cols[1] || '').trim(),
+            recommendation_date: (cols[2] || bulkDefaultDate || '').trim(),
+            target_price: (cols[3] || '').trim(),
+          };
+        });
+        res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-User-Auth': token || '',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ rows }),
+        });
+      }
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setShowBulkModal(false);
+        setBulkPasteText('');
+        setBulkFile(null);
+        setToastMessage(data.message || 'Imported stocks with live prices!');
+        fetchPerformanceData();
+      } else {
+        setToastMessage(data.error || 'Bulk import failed.');
+      }
+      setTimeout(() => setToastMessage(''), 4000);
+    } catch {
+      setToastMessage('Error importing stock list.');
+      setTimeout(() => setToastMessage(''), 4000);
+    } finally {
+      setImportingBulk(false);
+    }
+  };
+
+  const handleExportCsv = async () => {
+    try {
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const res = await fetch(`${baseUrl}/ia/recommendations/export?as_of_date=${asOfDate}`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+      });
+      if (!res.ok) return;
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Stock_Price_Return_Tracker_${asOfDate}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {}
+  };
+
   const handleOpenAddModal = () => {
     setEditingId(null);
     setModalStockQuery('');
     setFormData({
+      source_report_id: '',
       symbol: '',
       company_name: '',
       sector: '',
@@ -302,6 +460,7 @@ export default function StockPerformanceTrackerPage() {
     setEditingId(rec.id);
     setModalStockQuery(rec.symbol);
     setFormData({
+      source_report_id: rec.source_report_id ? String(rec.source_report_id) : '',
       symbol: rec.symbol,
       company_name: rec.company_name,
       sector: rec.sector,
@@ -405,61 +564,63 @@ export default function StockPerformanceTrackerPage() {
       )}
 
       {/* ── Top Workspace Navigation Tabs ── */}
-      <div className="flex flex-wrap items-center justify-between gap-4 p-2 bg-slate-100/80 dark:bg-slate-800/80 backdrop-blur-md rounded-2xl border border-slate-200 dark:border-slate-700">
-        <div className="flex items-center gap-1.5 overflow-x-auto py-1">
-          <Link
-            href="/employee/equity-research-work/performance"
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-700 text-emerald-600 dark:text-emerald-400 shadow-sm border border-emerald-500/20"
-          >
-            <TrendingUp className="w-4 h-4 text-emerald-500" />
-            <span>Stock Returns & Performance Tracker</span>
-            <span className="px-1.5 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-950/80 text-[10px] text-emerald-700 dark:text-emerald-300 font-extrabold">
-              LIVE
-            </span>
-          </Link>
-          <Link
-            href="/employee/equity-research-work"
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60 transition"
-          >
-            <FileBarChart2 className="w-4 h-4" />
-            <span>Research Dossier Compiler</span>
-          </Link>
-          <Link
-            href="/employee/equity-research-work/report"
-            className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700/60 transition"
-          >
-            <span>Dossier Preview Report</span>
-          </Link>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowCalculator(!showCalculator)}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800/60 rounded-xl hover:bg-violet-100 transition cursor-pointer"
-          >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>{showCalculator ? 'Hide Calculator' : 'Quick Returns Calculator'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleSyncLivePrices}
-            disabled={refreshingPrices}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-600 transition disabled:opacity-50 cursor-pointer shadow-sm"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 text-blue-500 ${refreshingPrices ? 'animate-spin' : ''}`} />
-            <span>{refreshingPrices ? 'Syncing...' : 'Sync Live Prices'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleOpenAddModal}
-            className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 rounded-xl shadow-md shadow-emerald-500/20 transition cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Log Recommendation</span>
-          </button>
-        </div>
-      </div>
+      <EquityResearchTabs
+        rightSlot={
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={handleSyncFromReports}
+              disabled={syncingReports}
+              title="Pull stock prices on analysis date from saved equity research reports"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl hover:bg-amber-100 transition cursor-pointer disabled:opacity-50"
+            >
+              <Database className={`w-3.5 h-3.5 ${syncingReports ? 'animate-pulse' : ''}`} />
+              <span>{syncingReports ? 'Syncing Reports...' : 'Pull Report Prices'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBulkModal(true)}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 rounded-xl hover:bg-indigo-100 transition cursor-pointer"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              <span>Import Stocks</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl hover:bg-slate-50 transition cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCalculator(!showCalculator)}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800/60 rounded-xl hover:bg-violet-100 transition cursor-pointer"
+            >
+              <Calculator className="w-3.5 h-3.5" />
+              <span>{showCalculator ? 'Hide Calc' : 'Calculator'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSyncLivePrices}
+              disabled={refreshingPrices}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-600 transition disabled:opacity-50 cursor-pointer shadow-sm"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 text-blue-500 ${refreshingPrices ? 'animate-spin' : ''}`} />
+              <span>{refreshingPrices ? 'Syncing...' : 'Sync Live Prices'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleOpenAddModal}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 rounded-xl shadow-md shadow-emerald-500/20 transition cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Stock</span>
+            </button>
+          </div>
+        }
+      />
 
       {/* ── Standalone Live Instant Calculator (Collapsible) ── */}
       {showCalculator && (
@@ -799,17 +960,47 @@ export default function StockPerformanceTrackerPage() {
         </div>
       </div>
 
-      {/* ── Recommendations Table & Card View ── */}
+      {/* ── Recommendations Table & Sheet View ── */}
       <div className="bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-3xl overflow-hidden shadow-sm">
-        <div className="p-5 border-b border-slate-100 dark:border-slate-700 flex items-center justify-between">
+        <div className="p-5 border-b border-slate-100 dark:border-slate-700 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">Tracked Client Recommendations</h3>
+            <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+              Price & Return Tracker <span className="text-xs font-bold text-sky-600 dark:text-sky-400 ml-2">({asOfDate.split('-').reverse().join('/')})</span>
+            </h3>
             <p className="text-[11px] text-slate-400">
-              Live calculation of profit/loss from recommendation date to {asOfDate}
+              Compare prices on date of analysis (from generated reports or stock picks) against live market prices today
             </p>
           </div>
-          <div className="text-xs font-bold text-slate-500">
-            Showing <span className="text-emerald-600 dark:text-emerald-400">{recommendations.length}</span> calls
+          <div className="flex items-center gap-2">
+            <div className="flex items-center bg-slate-100 dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+              <button
+                type="button"
+                onClick={() => setViewMode('sheet')}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg transition cursor-pointer ${
+                  viewMode === 'sheet'
+                    ? 'bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                <Table2 className="w-3.5 h-3.5" />
+                <span>Returns Sheet</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('detailed')}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-lg transition cursor-pointer ${
+                  viewMode === 'detailed'
+                    ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                    : 'text-slate-500'
+                }`}
+              >
+                <LayoutList className="w-3.5 h-3.5" />
+                <span>Detailed View</span>
+              </button>
+            </div>
+            <div className="text-xs font-bold text-slate-500 ml-2">
+              Showing <span className="text-emerald-600 dark:text-emerald-400">{recommendations.length}</span> stocks
+            </div>
           </div>
         </div>
 
@@ -823,16 +1014,174 @@ export default function StockPerformanceTrackerPage() {
             <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 mx-auto flex items-center justify-center mb-3">
               <TrendingUp className="w-6 h-6" />
             </div>
-            <h4 className="text-sm font-bold text-slate-700 dark:text-slate-300">No stock recommendations found</h4>
-            <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
-              Start logging your buy calls for clients to automatically calculate and track their multi-month returns.
+            <h4 className="text-sm font-bold text-slate-700 dark:text-slate-300">No tracked stocks found</h4>
+            <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
+              Pull analysis-date prices from your Saved Reports, import your suggested stock list (CSV/Excel/Paste), or add a stock call.
             </p>
-            <button
-              onClick={handleOpenAddModal}
-              className="mt-4 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-md cursor-pointer"
-            >
-              + Add First Recommendation
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-2 mt-4">
+              <button
+                onClick={handleSyncFromReports}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold transition shadow-md cursor-pointer"
+              >
+                Sync from Generated Reports
+              </button>
+              <button
+                onClick={() => setShowBulkModal(true)}
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-bold transition shadow-md cursor-pointer"
+              >
+                Import Stock List
+              </button>
+              <button
+                onClick={handleOpenAddModal}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition shadow-md cursor-pointer"
+              >
+                + Add Single Stock
+              </button>
+            </div>
+          </div>
+        ) : viewMode === 'sheet' ? (
+          <div className="overflow-x-auto p-4">
+            <div className="text-center font-black text-sm text-slate-800 dark:text-slate-100 mb-2">
+              {asOfDate.split('-').reverse().join('/')}
+            </div>
+            <table className="w-full text-xs border-collapse border border-slate-300 dark:border-slate-700 rounded-xl overflow-hidden">
+              <thead>
+                <tr className="bg-[#0e5a77] text-white font-bold text-[12px]">
+                  <th
+                    onClick={() => {
+                      setSortCol('company');
+                      setSortDir(d => (sortCol === 'company' && d === 'asc' ? 'desc' : 'asc'));
+                    }}
+                    className="px-4 py-2.5 text-center border-r border-sky-800/50 cursor-pointer select-none"
+                  >
+                    Companies {sortCol === 'company' ? (sortDir === 'asc' ? '▲' : '▼') : '▾'}
+                  </th>
+                  <th
+                    onClick={() => {
+                      setSortCol('picked');
+                      setSortDir(d => (sortCol === 'picked' && d === 'asc' ? 'desc' : 'asc'));
+                    }}
+                    className="px-4 py-2.5 text-right border-r border-sky-800/50 cursor-pointer select-none"
+                  >
+                    Prices when picked {sortCol === 'picked' ? (sortDir === 'asc' ? '▲' : '▼') : '▾'}
+                  </th>
+                  <th
+                    onClick={() => {
+                      setSortCol('today');
+                      setSortDir(d => (sortCol === 'today' && d === 'asc' ? 'desc' : 'asc'));
+                    }}
+                    className="px-4 py-2.5 text-right border-r border-sky-800/50 cursor-pointer select-none"
+                  >
+                    Prices today {sortCol === 'today' ? (sortDir === 'asc' ? '▲' : '▼') : '▾'}
+                  </th>
+                  <th
+                    onClick={() => {
+                      setSortCol('change');
+                      setSortDir(d => (sortCol === 'change' && d === 'asc' ? 'desc' : 'asc'));
+                    }}
+                    className="px-4 py-2.5 text-right border-r border-sky-800/50 cursor-pointer select-none"
+                  >
+                    Increase/Decrease {sortCol === 'change' ? (sortDir === 'asc' ? '▲' : '▼') : '▾'}
+                  </th>
+                  <th className="px-3 py-2.5 text-center border-r border-sky-800/50">Analysis Date / Source</th>
+                  <th className="px-3 py-2.5 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...recommendations]
+                  .sort((a, b) => {
+                    const mult = sortDir === 'asc' ? 1 : -1;
+                    if (sortCol === 'company') return a.company_name.localeCompare(b.company_name) * mult;
+                    if (sortCol === 'picked') return (a.recommended_price - b.recommended_price) * mult;
+                    if (sortCol === 'today') return (a.current_price - b.current_price) * mult;
+                    return (a.return_pct - b.return_pct) * mult;
+                  })
+                  .map((rec, idx) => {
+                    const isPos = rec.return_pct >= 0;
+                    const zebra =
+                      idx % 2 === 0
+                        ? 'bg-[#d9f0f7] dark:bg-sky-950/30'
+                        : 'bg-white dark:bg-slate-900/60';
+                    return (
+                      <tr key={rec.id} className={`${zebra} border-b border-slate-200 dark:border-slate-700/70`}>
+                        <td className="px-4 py-2.5 font-extrabold text-slate-900 dark:text-white text-center border-r border-slate-200 dark:border-slate-700/70">
+                          <div>{rec.company_name}</div>
+                          <div className="text-[10px] font-mono font-normal text-slate-500">{rec.symbol}</div>
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-semibold text-slate-900 dark:text-slate-100 border-r border-slate-200 dark:border-slate-700/70 tabular-nums">
+                          {Number(rec.recommended_price).toLocaleString('en-IN', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}
+                        </td>
+                        <td className="px-4 py-2.5 text-right font-bold text-slate-900 dark:text-white border-r border-slate-200 dark:border-slate-700/70 tabular-nums">
+                          {Number(rec.current_price).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </td>
+                        <td
+                          className={`px-4 py-2.5 text-right font-black border-r border-slate-200 dark:border-slate-700/70 tabular-nums ${
+                            isPos ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {rec.return_pct.toFixed(1)}%
+                        </td>
+                        <td className="px-3 py-2.5 text-center border-r border-slate-200 dark:border-slate-700/70">
+                          <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">{rec.recommendation_date}</div>
+                          {rec.source_report_id ? (
+                            <Link
+                              href={`/employee/equity-research-work/report?id=${rec.source_report_id}`}
+                              className="text-[10px] text-violet-600 dark:text-violet-400 font-bold hover:underline"
+                            >
+                              Report #{rec.source_report_id}
+                            </Link>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">{rec.client_name || 'Tracked Call'}</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 text-center">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              onClick={() => handleOpenEditModal(rec)}
+                              className="p-1 text-slate-500 hover:text-blue-600 rounded cursor-pointer"
+                              title="Edit"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteRecommendation(rec.id, rec.symbol)}
+                              className="p-1 text-slate-500 hover:text-red-600 rounded cursor-pointer"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+              <tfoot>
+                <tr className="bg-slate-100 dark:bg-slate-900 border-t-2 border-slate-400 dark:border-slate-600 font-black text-slate-900 dark:text-white">
+                  <td colSpan={2} className="px-4 py-3 text-right uppercase tracking-wide text-xs">
+                    Average returns
+                  </td>
+                  <td className="px-4 py-3 text-right text-[11px] font-bold text-slate-500">
+                    Equal-Weight Mean ({recommendations.length} stocks)
+                  </td>
+                  <td
+                    className={`px-4 py-3 text-right text-sm font-black ${
+                      (summary?.avg_return_pct || 0) >= 0
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-red-600 dark:text-red-400'
+                    }`}
+                  >
+                    {(summary?.avg_return_pct || 0).toFixed(2)}%
+                  </td>
+                  <td colSpan={2} className="px-4 py-3 text-xs font-bold text-slate-600 dark:text-slate-300">
+                    Portfolio Total Value Return:{' '}
+                    <span className={(summary?.total_portfolio_return_pct || 0) >= 0 ? 'text-emerald-600' : 'text-red-600'}>
+                      {(summary?.total_portfolio_return_pct || 0).toFixed(2)}%
+                    </span>
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -1030,6 +1379,46 @@ export default function StockPerformanceTrackerPage() {
             </div>
 
             <form onSubmit={handleSaveRecommendation} className="space-y-4 text-xs">
+              {/* Optional: Pull from Saved Generated Report */}
+              {!editingId && savedReports.length > 0 && (
+                <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60">
+                  <label className="font-bold text-amber-800 dark:text-amber-300 uppercase tracking-wide text-[10px] block mb-1">
+                    Optional: Pull Analysis Price & Date from Generated Report
+                  </label>
+                  <select
+                    value={formData.source_report_id}
+                    onChange={(e) => {
+                      const rid = e.target.value;
+                      const rep = savedReports.find(r => String(r.id) === rid);
+                      if (rep) {
+                        setFormData(prev => ({
+                          ...prev,
+                          source_report_id: rid,
+                          symbol: rep.symbol,
+                          company_name: rep.company_name,
+                          sector: rep.sector || prev.sector,
+                          recommendation_type: rep.recommendation || 'Buy',
+                          recommendation_date: rep.analysis_date || prev.recommendation_date,
+                          recommended_price: rep.current_price || prev.recommended_price,
+                          target_price: rep.target_price || prev.target_price,
+                        }));
+                        setModalStockQuery(rep.symbol);
+                      } else {
+                        setFormData(prev => ({ ...prev, source_report_id: '' }));
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 text-xs font-bold"
+                  >
+                    <option value="">— Select a Saved Report to Auto-Fill —</option>
+                    {savedReports.map(r => (
+                      <option key={r.id} value={r.id}>
+                        #{r.id} {r.company_name} ({r.symbol}) — ₹{r.current_price || 'N/A'} on {r.analysis_date}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Stock Search & Autocomplete */}
               <div className="relative">
                 <label className="font-bold text-slate-500 uppercase tracking-wide text-[10px]">
@@ -1228,6 +1617,122 @@ export default function StockPerformanceTrackerPage() {
                   className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold shadow-md shadow-emerald-500/20 transition disabled:opacity-50 cursor-pointer"
                 >
                   {savingForm ? 'Saving...' : editingId ? 'Update Call' : 'Save Recommendation'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Bulk Import Suggested Stocks Modal ── */}
+      {showBulkModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <UploadCloud className="w-5 h-5 text-indigo-500" />
+                <div>
+                  <h3 className="text-base font-black">Bulk Import Suggested Stocks List</h3>
+                  <p className="text-[11px] text-slate-400">
+                    Import all stocks suggested so far — automatically resolves tickers, fetches live prices, and calculates returns.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowBulkModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => setBulkTab('paste')}
+                className={`px-3.5 py-1.5 rounded-xl cursor-pointer ${
+                  bulkTab === 'paste' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                }`}
+              >
+                Paste from Excel / List
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkTab('file')}
+                className={`px-3.5 py-1.5 rounded-xl cursor-pointer ${
+                  bulkTab === 'file' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                }`}
+              >
+                Upload Excel (.xlsx) / CSV
+              </button>
+            </div>
+
+            <form onSubmit={handleBulkImportSubmit} className="space-y-4 text-xs">
+              {bulkTab === 'paste' ? (
+                <>
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-slate-500">
+                      Default Analysis / Picked Date (used if row has no date)
+                    </label>
+                    <input
+                      type="date"
+                      value={bulkDefaultDate}
+                      onChange={e => setBulkDefaultDate(e.target.value)}
+                      className="w-full sm:w-56 mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold block"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold uppercase text-slate-500">
+                      Paste Rows (Company Name, Price when picked, Optional Date YYYY-MM-DD, Optional Target)
+                    </label>
+                    <textarea
+                      rows={8}
+                      value={bulkPasteText}
+                      onChange={e => setBulkPasteText(e.target.value)}
+                      placeholder={`Bank of Baroda\t259.0\nColgate-Palmolive\t2243.0\nNetweb\t4065.0\nSolar India\t13452.0`}
+                      className="w-full mt-1.5 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-mono text-xs"
+                    />
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      Supports tab-separated (direct Excel copy-paste) or comma-separated lines. If Price is left blank, it will pull from Saved Reports or historical close.
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <div
+                  onClick={() => bulkFileRef.current?.click()}
+                  className="border-2 border-dashed border-indigo-300 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/20 rounded-2xl p-8 text-center cursor-pointer hover:border-indigo-500 transition"
+                >
+                  <input
+                    ref={bulkFileRef}
+                    type="file"
+                    accept=".xlsx,.csv"
+                    onChange={e => setBulkFile(e.target.files?.[0] || null)}
+                    className="hidden"
+                  />
+                  <UploadCloud className="w-8 h-8 text-indigo-500 mx-auto mb-2" />
+                  <div className="font-extrabold text-slate-800 dark:text-slate-100">
+                    {bulkFile ? bulkFile.name : 'Click to select .xlsx or .csv file'}
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-1">
+                    Expected columns: Companies (or Symbol), Prices when picked, Date Picked (optional), Target Price (optional)
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkModal(false)}
+                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={importingBulk}
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {importingBulk ? 'Importing & Fetching Live Prices...' : 'Import & Calculate Returns'}
                 </button>
               </div>
             </form>

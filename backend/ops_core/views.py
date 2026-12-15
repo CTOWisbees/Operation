@@ -1,10 +1,16 @@
 import json
 import io
 import os
+import re
 import csv
+import base64
+import zipfile
+import xml.etree.ElementTree as ET
+import concurrent.futures
 import smtplib
 import urllib.request
 import urllib.error
+import urllib.parse
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from datetime import datetime, date, timedelta
@@ -36,6 +42,8 @@ from .models import (
     DailyTrackerAuditLog,
     StockRecommendation,
     EquityResearchReport,
+    PortfolioColumnConfig,
+    PortfolioStockEntry,
     Notification,
     PointTransaction,
 )
@@ -2381,6 +2389,20 @@ POPULAR_STOCKS = [
     {'symbol': 'IRFC.NS', 'name': 'Indian Railway Finance Corporation', 'sector': 'Financial Services'},
     {'symbol': 'TATACHEM.NS', 'name': 'Tata Chemicals Limited', 'sector': 'Chemicals'},
     {'symbol': 'PIDILITIND.NS', 'name': 'Pidilite Industries Limited', 'sector': 'Chemicals'},
+    {'symbol': 'BANKBARODA.NS', 'name': 'Bank of Baroda', 'sector': 'Banking'},
+    {'symbol': 'COLPAL.NS', 'name': 'Colgate-Palmolive (India) Limited', 'sector': 'Consumer'},
+    {'symbol': 'NETWEB.NS', 'name': 'Netweb Technologies India Limited', 'sector': 'Technology'},
+    {'symbol': 'SOLARINDS.NS', 'name': 'Solar Industries India Limited', 'sector': 'Chemicals & Defence'},
+    {'symbol': 'ELGIEQUIP.NS', 'name': 'Elgi Equipments Limited', 'sector': 'Capital Goods'},
+    {'symbol': 'CGPOWER.NS', 'name': 'CG Power and Industrial Solutions Limited', 'sector': 'Capital Goods'},
+    {'symbol': 'BEL.NS', 'name': 'Bharat Electronics Limited', 'sector': 'Defence'},
+    {'symbol': 'COALINDIA.NS', 'name': 'Coal India Limited', 'sector': 'Mining & Energy'},
+    {'symbol': 'ADANIPORTS.NS', 'name': 'Adani Ports and Special Economic Zone Limited', 'sector': 'Infrastructure'},
+    {'symbol': 'NMDC.NS', 'name': 'NMDC Limited', 'sector': 'Metals & Mining'},
+    {'symbol': 'HINDZINC.NS', 'name': 'Hindustan Zinc Limited', 'sector': 'Metals & Mining'},
+    {'symbol': 'CAMS.NS', 'name': 'Computer Age Management Services Limited', 'sector': 'Financial Services'},
+    {'symbol': 'THYROCARE.NS', 'name': 'Thyrocare Technologies Limited', 'sector': 'Healthcare'},
+    {'symbol': 'TRAVELFOOD.NS', 'name': 'Travel Food Services Limited', 'sector': 'Consumer Services'},
 ]
 
 STOCK_NAME_MAP = {
@@ -2508,7 +2530,101 @@ COMMON_TICKER_ALIASES = {
     'BHARTIARTL': 'BHARTIARTL.NS',
     'JSLL': 'JSLL.NS',
     'JEENA SIKHO': 'JSLL.NS',
+    'BANK OF BARODA': 'BANKBARODA.NS',
+    'BANKBARODA': 'BANKBARODA.NS',
+    'BOB': 'BANKBARODA.NS',
+    'COLGATE': 'COLPAL.NS',
+    'COLGATE-PALMOLIVE': 'COLPAL.NS',
+    'COLGATE PALMOLIVE': 'COLPAL.NS',
+    'COLPAL': 'COLPAL.NS',
+    'NETWEB': 'NETWEB.NS',
+    'NETWEB TECHNOLOGIES': 'NETWEB.NS',
+    'SOLAR INDIA': 'SOLARINDS.NS',
+    'SOLAR INDUSTRIES': 'SOLARINDS.NS',
+    'SOLARINDS': 'SOLARINDS.NS',
+    'ELGI': 'ELGIEQUIP.NS',
+    'ELGI EQUIPMENTS': 'ELGIEQUIP.NS',
+    'ELGIEQUIP': 'ELGIEQUIP.NS',
+    'CG POWER': 'CGPOWER.NS',
+    'CGPOWER': 'CGPOWER.NS',
+    'BEL': 'BEL.NS',
+    'BHARAT ELECTRONICS': 'BEL.NS',
+    'COAL INDIA': 'COALINDIA.NS',
+    'COALINDIA': 'COALINDIA.NS',
+    'ADANI PORTS': 'ADANIPORTS.NS',
+    'ADANIPORTS': 'ADANIPORTS.NS',
+    'NMDC': 'NMDC.NS',
+    'HINDUSTAN ZINC': 'HINDZINC.NS',
+    'HINDZINC': 'HINDZINC.NS',
+    'CAMS': 'CAMS.NS',
+    'THYROCARE': 'THYROCARE.NS',
+    'THYROCARE LTD': 'THYROCARE.NS',
+    'WABAG': 'WABAG.NS',
+    'VA TECH WABAG': 'WABAG.NS',
+    'TRAVELFOOD': 'TRAVELFOOD.NS',
+    'TRAVEL FOOD': 'TRAVELFOOD.NS',
+    'TRAVEL FOOD SERVICES': 'TRAVELFOOD.NS',
 }
+
+
+def _resolve_stock_ticker_smart(query: str) -> tuple:
+    """
+    Resolve a company name or symbol into (symbol, company_name, sector).
+    Checks local aliases/curated stocks first, then falls back to Yahoo Finance search.
+    """
+    clean = (query or '').strip()
+    if not clean:
+        return ('', '', 'Equities')
+
+    upper_clean = clean.upper()
+    bare = upper_clean.replace('.NS', '').replace('.BO', '')
+
+    if upper_clean in COMMON_TICKER_ALIASES:
+        sym = COMMON_TICKER_ALIASES[upper_clean]
+        matched = next((s for s in POPULAR_STOCKS if s['symbol'].upper() == sym.upper()), None)
+        return (sym, matched['name'] if matched else _get_company_full_name(sym), matched['sector'] if matched else 'Equities')
+    if bare in COMMON_TICKER_ALIASES:
+        sym = COMMON_TICKER_ALIASES[bare]
+        matched = next((s for s in POPULAR_STOCKS if s['symbol'].upper() == sym.upper()), None)
+        return (sym, matched['name'] if matched else _get_company_full_name(sym), matched['sector'] if matched else 'Equities')
+
+    for stock in POPULAR_STOCKS:
+        stock_sym = stock['symbol'].upper()
+        stock_name = stock['name'].upper()
+        stock_bare = stock_sym.replace('.NS', '').replace('.BO', '')
+        if upper_clean == stock_sym or bare == stock_bare or bare in stock_name or stock_name in bare:
+            return (stock['symbol'], stock['name'], stock.get('sector', 'Equities'))
+
+    # Try live Yahoo Finance search if it looks like a company name or unknown ticker
+    try:
+        import ssl
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        search_url = f"https://query2.finance.yahoo.com/v1/finance/search?q={urllib.parse.quote(clean)}&quotesCount=6&newsCount=0"
+        req = urllib.request.Request(search_url, headers={
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)',
+            'Accept': 'application/json',
+        })
+        with urllib.request.urlopen(req, context=ctx, timeout=3.5) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+            quotes = data.get('quotes', []) or []
+            # Prefer NSE (.NS), then BSE (.BO), then any equity
+            ns_match = next((q for q in quotes if str(q.get('symbol', '')).endswith('.NS')), None)
+            bo_match = next((q for q in quotes if str(q.get('symbol', '')).endswith('.BO')), None)
+            eq_match = next((q for q in quotes if q.get('quoteType') == 'EQUITY'), None)
+            chosen = ns_match or bo_match or eq_match or (quotes[0] if quotes else None)
+            if chosen and chosen.get('symbol'):
+                return (
+                    chosen['symbol'].upper(),
+                    chosen.get('longname') or chosen.get('shortname') or clean,
+                    chosen.get('sector') or chosen.get('industry') or 'Equities',
+                )
+    except Exception:
+        pass
+
+    sym = _format_ticker_symbol(clean)
+    return (sym, clean if ' ' in clean else _get_company_full_name(sym), 'Equities')
 
 
 def _format_ticker_symbol(query: str) -> str:
@@ -5129,6 +5245,189 @@ def _fetch_stock_historical_price(symbol: str, target_date) -> float:
     return _fetch_stock_live_price(symbol)
 
 
+def _user_has_ia_access(user) -> bool:
+    """Check if user is Admin/Superadmin or handles IA / Equity Research / Investment Advisory."""
+    if not user:
+        return False
+    if getattr(user, 'is_superadmin', False) or getattr(user, 'role', '') == 'admin':
+        return True
+
+    tokens = []
+    if getattr(user, 'department', ''):
+        tokens.append(user.department)
+    if getattr(user, 'designation', ''):
+        tokens.append(user.designation)
+    if getattr(user, 'managed_department', ''):
+        tokens.append(user.managed_department)
+    if isinstance(getattr(user, 'assigned_departments', None), list):
+        tokens.extend(user.assigned_departments)
+    if isinstance(getattr(user, 'managed_departments', None), list):
+        tokens.extend(user.managed_departments)
+
+    try:
+        for da in user.department_accesses.all():
+            if da.is_active and getattr(da, 'department', None):
+                tokens.append(da.department.name)
+    except Exception:
+        pass
+
+    try:
+        for dma in user.department_managements.all():
+            if dma.is_active and getattr(dma, 'department', None):
+                tokens.append(dma.department.name)
+    except Exception:
+        pass
+
+    try:
+        for r in user.assigned_roles.all():
+            if r.department:
+                tokens.append(r.department)
+            if r.title:
+                tokens.append(r.title)
+    except Exception:
+        pass
+
+    ia_keywords = ('ia', 'research', 'equity', 'investment', 'advisory', 'wealth', 'portfolio')
+    for tok in tokens:
+        low = str(tok or '').lower()
+        if any(re.search(rf'(^|[^a-z0-9]){re.escape(kw)}([^a-z0-9]|$)', low) for kw in ia_keywords):
+            return True
+    return False
+
+
+def _get_user_ia_department(user) -> str:
+    """Resolve user's primary IA-related department label."""
+    if not user:
+        return 'IA - Research'
+    for candidate in [getattr(user, 'managed_department', ''), getattr(user, 'department', '')]:
+        if candidate and any(k in candidate.lower() for k in ('ia', 'equity', 'research', 'wealth')):
+            return candidate
+    if isinstance(getattr(user, 'assigned_departments', None), list):
+        for candidate in user.assigned_departments:
+            if candidate and any(k in str(candidate).lower() for k in ('ia', 'equity', 'research', 'wealth')):
+                return candidate
+    return 'IA - Research'
+
+
+def _parse_date_flexible(date_val, default=None):
+    """Parse YYYY-MM-DD, DD/MM/YYYY, DD-MM-YYYY, or MM/DD/YYYY dates cleanly."""
+    if not date_val:
+        return default
+    if isinstance(date_val, date) and not isinstance(date_val, datetime):
+        return date_val
+    if isinstance(date_val, datetime):
+        return date_val.date()
+    s = str(date_val).strip()
+    if not s:
+        return default
+    # Handle Excel serial date numbers (e.g. 46295)
+    if re.fullmatch(r'\d{5}(\.\d+)?', s):
+        try:
+            serial = int(float(s))
+            return date(1899, 12, 30) + timedelta(days=serial)
+        except Exception:
+            pass
+    for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y', '%m/%d/%Y', '%Y/%m/%d', '%d %b %Y', '%d-%b-%Y', '%d %B %Y'):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except Exception:
+            continue
+    return default
+
+
+def _parse_uploaded_spreadsheet(file_bytes: bytes, filename: str):
+    """
+    Pure-Python CSV / XLSX parser returning (headers: list[str], rows: list[dict]).
+    Zero external Excel dependencies required.
+    """
+    fname = (filename or '').lower()
+    if fname.endswith('.xlsx'):
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            shared_strings = []
+            if 'xl/sharedStrings.xml' in zf.namelist():
+                ss_root = ET.fromstring(zf.read('xl/sharedStrings.xml'))
+                for si in ss_root.findall('.//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}si'):
+                    parts = [t.text or '' for t in si.findall('.//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t')]
+                    shared_strings.append(''.join(parts))
+
+            # Pick first worksheet
+            sheet_names = sorted([n for n in zf.namelist() if n.startswith('xl/worksheets/sheet') and n.endswith('.xml')])
+            if not sheet_names:
+                return ([], [])
+            sheet_root = ET.fromstring(zf.read(sheet_names[0]))
+            ns = '{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
+
+            def _col_idx_from_ref(ref: str) -> int:
+                letters = ''.join(ch for ch in (ref or '') if ch.isalpha()).upper()
+                idx = 0
+                for ch in letters:
+                    idx = idx * 26 + (ord(ch) - ord('A') + 1)
+                return max(0, idx - 1)
+
+            raw_rows = []
+            for row_el in sheet_root.findall(f'.//{ns}row'):
+                row_vals = {}
+                max_c = 0
+                for c_el in row_el.findall(f'{ns}c'):
+                    ref = c_el.attrib.get('r', '')
+                    col_i = _col_idx_from_ref(ref) if ref else max_c
+                    max_c = max(max_c, col_i + 1)
+                    ctype = c_el.attrib.get('t', '')
+                    val = ''
+                    if ctype == 'inlineStr':
+                        t_el = c_el.find(f'.//{ns}t')
+                        val = t_el.text if t_el is not None and t_el.text else ''
+                    else:
+                        v_el = c_el.find(f'{ns}v')
+                        raw_v = v_el.text if v_el is not None and v_el.text is not None else ''
+                        if ctype == 's' and raw_v != '':
+                            try:
+                                val = shared_strings[int(raw_v)]
+                            except Exception:
+                                val = raw_v
+                        else:
+                            val = raw_v
+                    row_vals[col_i] = str(val).strip()
+                if row_vals:
+                    width = max(row_vals.keys()) + 1
+                    arr = [row_vals.get(i, '') for i in range(width)]
+                    if any(cell != '' for cell in arr):
+                        raw_rows.append(arr)
+
+            if not raw_rows:
+                return ([], [])
+            # Find first row with >= 2 non-empty cells as header
+            header_idx = 0
+            for idx, r in enumerate(raw_rows):
+                if sum(1 for c in r if c.strip()) >= 2:
+                    header_idx = idx
+                    break
+            headers = [h.strip() or f'Column_{i+1}' for i, h in enumerate(raw_rows[header_idx])]
+            dict_rows = []
+            for r in raw_rows[header_idx + 1:]:
+                row_dict = {}
+                for i, h in enumerate(headers):
+                    row_dict[h] = r[i].strip() if i < len(r) else ''
+                if any(v != '' for v in row_dict.values()):
+                    dict_rows.append(row_dict)
+            return (headers, dict_rows)
+    else:
+        text = file_bytes.decode('utf-8-sig', errors='replace')
+        reader = csv.reader(io.StringIO(text))
+        raw_rows = [row for row in reader if any(cell.strip() for cell in row)]
+        if not raw_rows:
+            return ([], [])
+        headers = [h.strip() or f'Column_{i+1}' for i, h in enumerate(raw_rows[0])]
+        dict_rows = []
+        for r in raw_rows[1:]:
+            row_dict = {}
+            for i, h in enumerate(headers):
+                row_dict[h] = r[i].strip() if i < len(r) else ''
+            if any(v != '' for v in row_dict.values()):
+                dict_rows.append(row_dict)
+        return (headers, dict_rows)
+
+
 def _compute_rec_metrics(rec, as_of_date=None):
     """Compute individual stock recommendation performance metrics."""
     today = timezone.now().date()
@@ -5146,7 +5445,7 @@ def _compute_rec_metrics(rec, as_of_date=None):
     buy_price = float(rec.recommended_price or 0.0)
     target_price = float(rec.target_price or (buy_price * 1.2))
 
-    if rec.status in ['Target Hit', 'Stop Loss Hit', 'Closed'] and rec.exit_price:
+    if rec.status == 'Closed' and rec.exit_price:
         eval_price = float(rec.exit_price)
     elif as_of_date and as_of_date < today:
         eval_price = _fetch_stock_historical_price(rec.symbol, as_of_date) or float(rec.current_price or buy_price)
@@ -5181,6 +5480,9 @@ def _compute_rec_metrics(rec, as_of_date=None):
         'symbol': rec.symbol,
         'company_name': rec.company_name,
         'sector': rec.sector,
+        'department': getattr(rec, 'department', 'IA - Research'),
+        'source_report_id': rec.source_report_id,
+        'source_report_title': f"{rec.source_report.company_name} ({rec.source_report.symbol})" if getattr(rec, 'source_report', None) else None,
         'client_name': rec.client_name,
         'recommendation_type': rec.recommendation_type,
         'recommendation_date': rec.recommendation_date.strftime('%Y-%m-%d'),
@@ -5210,19 +5512,16 @@ def _compute_rec_metrics(rec, as_of_date=None):
 def api_stock_recommendations_list(request):
     """
     Returns list of recommended stocks with live prices, individual returns %,
-    holding periods, and overall aggregate portfolio metrics (Average Return %, Win Rate, etc.).
+    holding periods, and overall aggregate portfolio metrics (Average Return %, Total Return %, Win Rate).
     """
     user = get_current_user(request)
     if not user:
         return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research department personnel and Admins.'}, status=403)
 
     as_of_date_str = request.GET.get('as_of_date')
-    as_of_date = None
-    if as_of_date_str:
-        try:
-            as_of_date = datetime.strptime(as_of_date_str, '%Y-%m-%d').date()
-        except Exception:
-            pass
+    as_of_date = _parse_date_flexible(as_of_date_str)
 
     qs = StockRecommendation.objects.all().order_by('-recommendation_date', '-created_at')
 
@@ -5242,13 +5541,16 @@ def api_stock_recommendations_list(request):
     if search_query:
         qs = qs.filter(Q(symbol__icontains=search_query) | Q(company_name__icontains=search_query) | Q(client_name__icontains=search_query))
 
-    recommendations = list(qs.select_related('created_by'))
+    recommendations = list(qs.select_related('created_by', 'source_report'))
     items = [_compute_rec_metrics(r, as_of_date) for r in recommendations]
 
     total_count = len(items)
     if total_count > 0:
         total_return_sum = sum(item['return_pct'] for item in items)
         avg_return = round(total_return_sum / total_count, 2)
+        total_buy_sum = sum(item['recommended_price'] for item in items if item['recommended_price'] > 0)
+        total_curr_sum = sum(item['current_price'] for item in items if item['recommended_price'] > 0)
+        total_portfolio_return_pct = round(((total_curr_sum - total_buy_sum) / total_buy_sum * 100), 2) if total_buy_sum > 0 else 0.0
         positive_items = [i for i in items if i['return_pct'] > 0]
         win_rate = round((len(positive_items) / total_count) * 100, 1)
         avg_holding_days = round(sum(item['holding_days'] for item in items) / total_count, 1)
@@ -5259,6 +5561,8 @@ def api_stock_recommendations_list(request):
         active_count = sum(1 for item in items if item['status'] == 'Active')
     else:
         avg_return = 0.0
+        total_portfolio_return_pct = 0.0
+        total_return_sum = 0.0
         win_rate = 0.0
         avg_holding_days = 0.0
         avg_holding_months = 0.0
@@ -5276,6 +5580,8 @@ def api_stock_recommendations_list(request):
             'active_count': active_count,
             'target_hit_count': target_hit_count,
             'avg_return_pct': avg_return,
+            'total_return_sum_pct': round(total_return_sum, 2),
+            'total_portfolio_return_pct': total_portfolio_return_pct,
             'win_rate_pct': win_rate,
             'avg_holding_days': avg_holding_days,
             'avg_holding_months': avg_holding_months,
@@ -5298,49 +5604,59 @@ def api_stock_recommendations_list(request):
 @csrf_exempt
 @require_POST
 def api_stock_recommendation_create(request):
-    """Creates a new stock recommendation."""
+    """Creates a new stock recommendation (can optionally pull analysis price & date from a Saved Report)."""
     user = get_current_user(request)
     if not user:
-        user = OperationUser.objects.filter(is_active=True).first() or OperationUser.objects.first()
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
 
     data = parse_request_json(request)
-    raw_symbol = (data.get('symbol') or '').strip().upper()
-    if not raw_symbol:
-        return JsonResponse({'error': 'Stock ticker / symbol is required.'}, status=400)
+    source_report = None
+    source_report_id = data.get('source_report_id')
+    if source_report_id:
+        source_report = EquityResearchReport.objects.filter(pk=source_report_id, is_archived=False).first()
 
-    symbol = _format_ticker_symbol(raw_symbol)
-    company_name = (data.get('company_name') or '').strip()
-    sector = (data.get('sector') or 'Equities').strip()
+    raw_symbol = (data.get('symbol') or (source_report.symbol if source_report else '') or '').strip()
+    company_input = (data.get('company_name') or (source_report.company_name if source_report else '') or '').strip()
+    if not raw_symbol and not company_input:
+        return JsonResponse({'error': 'Stock ticker / symbol or company name is required.'}, status=400)
+
+    resolved_sym, resolved_name, resolved_sector = _resolve_stock_ticker_smart(raw_symbol or company_input)
+    symbol = resolved_sym or _format_ticker_symbol(raw_symbol or company_input)
+    company_name = company_input or resolved_name or symbol
+    sector = (data.get('sector') or (source_report.sector if source_report else '') or resolved_sector or 'Equities').strip()
     client_name = (data.get('client_name') or '').strip()
-    rec_type = data.get('recommendation_type') or 'Buy'
-    time_horizon = data.get('time_horizon') or '3 Months'
+    rec_type = data.get('recommendation_type') or (source_report.recommendation if source_report else 'Buy')
+    time_horizon = data.get('time_horizon') or (source_report.time_horizon if source_report else '12 Months')
     notes = data.get('notes') or ''
 
     live_price = _fetch_stock_live_price(symbol)
     buy_price = _safe_float(data.get('recommended_price'))
+    if buy_price <= 0 and source_report and source_report.current_price:
+        buy_price = float(source_report.current_price)
     if buy_price <= 0:
         buy_price = live_price if live_price > 0 else 100.0
 
     target_price = _safe_float(data.get('target_price'))
+    if target_price <= 0 and source_report and source_report.target_price:
+        target_price = float(source_report.target_price)
     if target_price <= 0:
         target_price = round(buy_price * 1.25, 2)
 
     stop_loss = _safe_float(data.get('stop_loss')) if data.get('stop_loss') else None
 
-    rec_date_str = data.get('recommendation_date')
-    if rec_date_str:
-        try:
-            rec_date = datetime.strptime(rec_date_str, '%Y-%m-%d').date()
-        except Exception:
-            rec_date = timezone.now().date()
-    else:
-        rec_date = timezone.now().date()
-
-    if not company_name or company_name.upper() == symbol.upper() or company_name.upper() == raw_symbol:
-        company_name = _get_company_full_name(symbol)
+    rec_date = _parse_date_flexible(
+        data.get('recommendation_date')
+        or (source_report.analysis_date if source_report else None)
+        or (source_report.created_at.date() if source_report else None),
+        default=timezone.now().date()
+    )
 
     rec = StockRecommendation.objects.create(
         created_by=user,
+        department=_get_user_ia_department(user),
+        source_report=source_report,
         symbol=symbol,
         company_name=company_name,
         sector=sector,
@@ -5357,15 +5673,14 @@ def api_stock_recommendation_create(request):
         notes=notes,
     )
 
-    if user:
-        ActivityLog.objects.create(
-            user=user,
-            action=f"Created stock recommendation: {symbol} ({rec_type} @ ₹{buy_price}, Target: ₹{target_price})"
-        )
+    ActivityLog.objects.create(
+        user=user,
+        action=f"Added tracked stock: {company_name} ({symbol} @ ₹{buy_price})"
+    )
 
     return JsonResponse({
         'success': True,
-        'message': f"Stock recommendation for {symbol} saved successfully!",
+        'message': f"{company_name} ({symbol}) added to Price & Return Tracker!",
         'recommendation': _compute_rec_metrics(rec)
     })
 
@@ -5376,7 +5691,9 @@ def api_stock_recommendation_update(request, pk):
     """Updates an existing stock recommendation."""
     user = get_current_user(request)
     if not user:
-        user = OperationUser.objects.filter(is_active=True).first() or OperationUser.objects.first()
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
 
     rec = get_object_or_404(StockRecommendation, pk=pk)
     data = parse_request_json(request)
@@ -5426,7 +5743,9 @@ def api_stock_recommendation_delete(request, pk):
     """Deletes a stock recommendation."""
     user = get_current_user(request)
     if not user:
-        user = OperationUser.objects.filter(is_active=True).first() or OperationUser.objects.first()
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
 
     rec = get_object_or_404(StockRecommendation, pk=pk)
     sym = rec.symbol
@@ -5526,69 +5845,371 @@ def api_stock_recommendations_calculate(request):
     })
 
 
+def _fetch_live_prices_parallel(symbols: list) -> dict:
+    """Fetch live prices for a collection of stock symbols concurrently."""
+    unique_syms = list({s for s in symbols if s})
+    results = {}
+    if not unique_syms:
+        return results
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(unique_syms))) as executor:
+        future_map = {executor.submit(_fetch_stock_live_price, sym): sym for sym in unique_syms}
+        for future in concurrent.futures.as_completed(future_map):
+            sym = future_map[future]
+            try:
+                results[sym] = future.result() or 0.0
+            except Exception:
+                results[sym] = 0.0
+    return results
+
+
 @csrf_exempt
 @require_POST
 def api_stock_recommendations_refresh_prices(request):
-    """Batch refresh live prices for all active recommendations."""
+    """Batch refresh live prices concurrently for all tracked non-closed recommendations."""
     user = get_current_user(request)
     if not user:
         return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
 
-    active_recs = StockRecommendation.objects.filter(status='Active')
+    tracked_recs = list(StockRecommendation.objects.exclude(status='Closed'))
+    price_map = _fetch_live_prices_parallel([r.symbol for r in tracked_recs])
     updated_count = 0
     now = timezone.now()
 
-    for rec in active_recs:
-        live_p = _fetch_stock_live_price(rec.symbol)
+    for rec in tracked_recs:
+        live_p = price_map.get(rec.symbol, 0.0)
         if live_p > 0:
             rec.current_price = live_p
             rec.last_price_update = now
-            if rec.target_price and live_p >= float(rec.target_price):
-                rec.status = 'Target Hit'
-            elif rec.stop_loss and live_p <= float(rec.stop_loss):
-                rec.status = 'Stop Loss Hit'
+            if rec.status == 'Active':
+                if rec.target_price and live_p >= float(rec.target_price):
+                    rec.status = 'Target Hit'
+                elif rec.stop_loss and live_p <= float(rec.stop_loss):
+                    rec.status = 'Stop Loss Hit'
             rec.save()
             updated_count += 1
 
     return JsonResponse({
         'success': True,
-        'message': f"Refreshed live prices for {updated_count} active stock recommendations.",
+        'message': f"Refreshed live market prices for {updated_count} tracked stocks.",
         'updated_count': updated_count,
     })
 
 
+@csrf_exempt
+@require_POST
+def api_stock_recommendations_sync_from_reports(request):
+    """
+    Sync stocks and their analysis-date prices directly from Saved EquityResearchReport records
+    into the Price & Return Tracker, fetching live current prices in parallel.
+    """
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    data = parse_request_json(request)
+    report_ids = data.get('report_ids') if isinstance(data, dict) else None
+
+    reports_qs = EquityResearchReport.objects.filter(is_archived=False)
+    if isinstance(report_ids, list) and report_ids:
+        reports_qs = reports_qs.filter(pk__in=report_ids)
+
+    reports = list(reports_qs.order_by('-analysis_date', '-created_at'))
+    valid_reports = [r for r in reports if (r.current_price and float(r.current_price) > 0)]
+    if not valid_reports:
+        return JsonResponse({
+            'success': True,
+            'created_count': 0,
+            'updated_count': 0,
+            'message': 'No saved reports with valid analysis prices were found to sync.',
+        })
+
+    price_map = _fetch_live_prices_parallel([r.symbol for r in valid_reports])
+    now = timezone.now()
+    created_count = 0
+    updated_count = 0
+
+    for rep in valid_reports:
+        rep_date = rep.analysis_date or _parse_date_flexible((rep.report_data or {}).get('priceAsOn')) or rep.created_at.date()
+        buy_price = float(rep.current_price)
+        target_price = float(rep.target_price) if rep.target_price and float(rep.target_price) > 0 else round(buy_price * 1.25, 2)
+        live_p = price_map.get(rep.symbol, 0.0) or buy_price
+
+        existing = StockRecommendation.objects.filter(source_report=rep).first()
+        if not existing:
+            existing = StockRecommendation.objects.filter(
+                symbol=rep.symbol,
+                recommendation_date=rep_date,
+            ).first()
+
+        if existing:
+            existing.source_report = rep
+            existing.company_name = rep.company_name
+            existing.sector = rep.sector or existing.sector
+            existing.recommended_price = buy_price
+            existing.target_price = target_price
+            existing.current_price = live_p
+            existing.last_price_update = now
+            existing.save()
+            updated_count += 1
+        else:
+            StockRecommendation.objects.create(
+                created_by=user,
+                department=rep.department or _get_user_ia_department(user),
+                source_report=rep,
+                symbol=rep.symbol,
+                company_name=rep.company_name,
+                sector=rep.sector or 'Equities',
+                client_name='Equity Research Group',
+                recommendation_type=rep.recommendation if rep.recommendation in dict(StockRecommendation.RECOMMENDATION_CHOICES) else 'Buy',
+                recommendation_date=rep_date,
+                recommended_price=buy_price,
+                target_price=target_price,
+                time_horizon=rep.time_horizon or '12 Months',
+                current_price=live_p,
+                last_price_update=now,
+                status='Active',
+                notes=f"Auto-synced from Saved Report #{rep.id} ({rep.company_name})",
+            )
+            created_count += 1
+
+    ActivityLog.objects.create(
+        user=user,
+        action=f"Synced Price & Return Tracker from Saved Reports ({created_count} created, {updated_count} updated)"
+    )
+
+    return JsonResponse({
+        'success': True,
+        'created_count': created_count,
+        'updated_count': updated_count,
+        'message': f"Synced from saved reports: {created_count} added, {updated_count} updated with live prices.",
+    })
+
+
+@csrf_exempt
+@require_POST
+def api_stock_recommendations_bulk_import(request):
+    """
+    Bulk import suggested stocks from CSV/XLSX upload or JSON rows array.
+    Resolves tickers, pulls missing prices from saved reports or historical close, and fetches live prices.
+    """
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    rows_input = []
+    if request.FILES.get('file'):
+        f = request.FILES['file']
+        _, parsed_rows = _parse_uploaded_spreadsheet(f.read(), f.name)
+        rows_input = parsed_rows
+    else:
+        body = parse_request_json(request)
+        rows_input = body.get('rows') or body.get('stocks') or []
+
+    if not isinstance(rows_input, list) or not rows_input:
+        return JsonResponse({'error': 'No stock rows provided for import.'}, status=400)
+
+    def _pick(row_dict, candidates):
+        lower_map = {str(k).strip().lower(): v for k, v in row_dict.items()}
+        for cand in candidates:
+            if cand in lower_map and str(lower_map[cand]).strip() != '':
+                return str(lower_map[cand]).strip()
+        for k, v in lower_map.items():
+            if any(cand in k for cand in candidates) and str(v).strip() != '':
+                return str(v).strip()
+        return ''
+
+    prepared = []
+    for raw in rows_input:
+        if not isinstance(raw, dict):
+            continue
+        comp_or_sym = _pick(raw, ['company', 'companies', 'company_name', 'stock', 'name', 'symbol', 'ticker'])
+        sym_explicit = _pick(raw, ['symbol', 'ticker', 'nse', 'bse'])
+        if not comp_or_sym and not sym_explicit:
+            continue
+
+        resolved_sym, resolved_name, resolved_sector = _resolve_stock_ticker_smart(sym_explicit or comp_or_sym)
+        company_name = _pick(raw, ['company_name', 'companies', 'company', 'name']) or resolved_name or resolved_sym
+        sector = _pick(raw, ['sector', 'industry']) or resolved_sector or 'Equities'
+        client_name = _pick(raw, ['client', 'client_name', 'portfolio']) or 'Equity Research Group'
+        rec_type = _pick(raw, ['recommendation_type', 'recommendation', 'call', 'type', 'action']) or 'Buy'
+        if rec_type not in dict(StockRecommendation.RECOMMENDATION_CHOICES):
+            rec_type = 'Buy'
+
+        rec_date = _parse_date_flexible(
+            _pick(raw, ['recommendation_date', 'analysis_date', 'date_picked', 'picked_date', 'date']),
+            default=timezone.now().date()
+        )
+        raw_buy_price = _pick(raw, ['recommended_price', 'prices when picked', 'price_when_picked', 'picked_price', 'buy_price', 'entry_price', 'price'])
+        buy_price = _safe_float(raw_buy_price.replace(',', '').replace('₹', '').strip()) if raw_buy_price else 0.0
+        raw_target = _pick(raw, ['target_price', 'target'])
+        target_price = _safe_float(raw_target.replace(',', '').replace('₹', '').strip()) if raw_target else 0.0
+
+        # If buy price missing, check matching Saved Report
+        matched_report = None
+        if buy_price <= 0:
+            matched_report = EquityResearchReport.objects.filter(
+                is_archived=False
+            ).filter(
+                Q(symbol__iexact=resolved_sym) | Q(company_name__iexact=company_name)
+            ).order_by('-analysis_date', '-created_at').first()
+            if matched_report and matched_report.current_price:
+                buy_price = float(matched_report.current_price)
+                if not target_price and matched_report.target_price:
+                    target_price = float(matched_report.target_price)
+
+        prepared.append({
+            'symbol': resolved_sym,
+            'company_name': company_name,
+            'sector': sector,
+            'client_name': client_name,
+            'rec_type': rec_type,
+            'rec_date': rec_date,
+            'buy_price': buy_price,
+            'target_price': target_price,
+            'matched_report': matched_report,
+            'notes': _pick(raw, ['notes', 'rationale', 'remarks']),
+        })
+
+    if not prepared:
+        return JsonResponse({'error': 'Could not parse any valid stock rows.'}, status=400)
+
+    price_map = _fetch_live_prices_parallel([p['symbol'] for p in prepared])
+    now = timezone.now()
+    created_count = 0
+    dept = _get_user_ia_department(user)
+
+    for p in prepared:
+        live_p = price_map.get(p['symbol'], 0.0)
+        buy_p = p['buy_price']
+        if buy_p <= 0:
+            buy_p = _fetch_stock_historical_price(p['symbol'], p['rec_date']) or live_p or 100.0
+        tgt_p = p['target_price'] if p['target_price'] > 0 else round(buy_p * 1.25, 2)
+
+        StockRecommendation.objects.create(
+            created_by=user,
+            department=dept,
+            source_report=p['matched_report'],
+            symbol=p['symbol'],
+            company_name=p['company_name'],
+            sector=p['sector'],
+            client_name=p['client_name'],
+            recommendation_type=p['rec_type'],
+            recommendation_date=p['rec_date'],
+            recommended_price=buy_p,
+            target_price=tgt_p,
+            time_horizon='12 Months',
+            current_price=live_p or buy_p,
+            last_price_update=now,
+            status='Active',
+            notes=p['notes'],
+        )
+        created_count += 1
+
+    ActivityLog.objects.create(user=user, action=f"Bulk imported {created_count} stocks into Price & Return Tracker")
+
+    return JsonResponse({
+        'success': True,
+        'created_count': created_count,
+        'message': f"Imported {created_count} stocks with live market prices!",
+    })
+
+
+@csrf_exempt
+@require_GET
+def api_stock_recommendations_export(request):
+    """Exports Price & Return Tracker table as CSV matching the reference spreadsheet columns."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Forbidden'}, status=403)
+
+    as_of_date = _parse_date_flexible(request.GET.get('as_of_date'))
+    qs = StockRecommendation.objects.all().order_by('-recommendation_date', '-created_at').select_related('created_by', 'source_report')
+    items = [_compute_rec_metrics(r, as_of_date) for r in qs]
+
+    response = HttpResponse(content_type='text/csv')
+    eval_str = (as_of_date or timezone.now().date()).strftime('%Y-%m-%d')
+    response['Content-Disposition'] = f'attachment; filename="Stock_Price_Return_Tracker_{eval_str}.csv"'
+
+    writer = csv.writer(response)
+    writer.writerow([f'As On Date: {eval_str}'])
+    writer.writerow(['Companies', 'Ticker', 'Date Picked', 'Prices when picked', 'Prices today', 'Increase/Decrease (%)', 'Target Price', 'Status'])
+    for it in items:
+        writer.writerow([
+            it['company_name'],
+            it['symbol'],
+            it['recommendation_date'],
+            it['recommended_price'],
+            it['current_price'],
+            f"{it['return_pct']}%",
+            it['target_price'],
+            it['status'],
+        ])
+    avg_ret = round(sum(i['return_pct'] for i in items) / len(items), 2) if items else 0.0
+    writer.writerow([])
+    writer.writerow(['Average returns', '', '', '', '', f'{avg_ret}%', '', ''])
+    return response
+
+
 # ─── Equity Research Dossier Reports Persistence ─────────────
+def _serialize_report_summary(r: EquityResearchReport) -> dict:
+    analysis_dt = r.analysis_date or _parse_date_flexible((r.report_data or {}).get('priceAsOn')) or r.created_at.date()
+    return {
+        'id': r.id,
+        'symbol': r.symbol,
+        'company_name': r.company_name,
+        'sector': r.sector,
+        'department': r.department or 'IA - Research',
+        'analysis_date': analysis_dt.strftime('%Y-%m-%d') if analysis_dt else '',
+        'current_price': str(r.current_price) if r.current_price is not None else '',
+        'target_price': str(r.target_price) if r.target_price is not None else '',
+        'recommendation': r.recommendation,
+        'time_horizon': r.time_horizon,
+        'comp_mode': r.comp_mode,
+        'source_type': r.source_type or 'compiled',
+        'attached_file_name': r.attached_file_name or '',
+        'has_pdf': bool(r.attached_file_base64),
+        'created_by_name': r.created_by_name or (r.created_by.name if r.created_by else 'WisBees Analyst'),
+        'version': r.version,
+        'has_chart': bool(r.chart_image_url),
+        'created_at': r.created_at.isoformat(),
+        'updated_at': r.updated_at.isoformat(),
+    }
+
+
 @csrf_exempt
 @require_GET
 def api_equity_reports_list(request):
-    """Lists saved equity research reports with optional search."""
+    """Lists saved equity research reports accessible to IA department personnel & Admins."""
     user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research department personnel and Admins.'}, status=403)
+
     q = (request.GET.get('q') or '').strip()
+    dept_filter = (request.GET.get('department') or '').strip()
+    rec_filter = (request.GET.get('recommendation') or '').strip()
 
     reports_qs = EquityResearchReport.objects.filter(is_archived=False)
     if q:
-        reports_qs = reports_qs.filter(Q(symbol__icontains=q) | Q(company_name__icontains=q) | Q(sector__icontains=q))
+        reports_qs = reports_qs.filter(
+            Q(symbol__icontains=q) | Q(company_name__icontains=q) | Q(sector__icontains=q) | Q(created_by_name__icontains=q)
+        )
+    if dept_filter and dept_filter.lower() != 'all':
+        reports_qs = reports_qs.filter(department__iexact=dept_filter)
+    if rec_filter and rec_filter.lower() != 'all':
+        reports_qs = reports_qs.filter(recommendation__iexact=rec_filter)
 
-    reports_qs = reports_qs.order_by('-updated_at')[:100]
-
-    items = []
-    for r in reports_qs:
-        items.append({
-            'id': r.id,
-            'symbol': r.symbol,
-            'company_name': r.company_name,
-            'sector': r.sector,
-            'current_price': str(r.current_price) if r.current_price is not None else '',
-            'target_price': str(r.target_price) if r.target_price is not None else '',
-            'recommendation': r.recommendation,
-            'time_horizon': r.time_horizon,
-            'comp_mode': r.comp_mode,
-            'created_by_name': r.created_by_name or (r.created_by.name if r.created_by else 'WisBees Analyst'),
-            'version': r.version,
-            'has_chart': bool(r.chart_image_url),
-            'created_at': r.created_at.isoformat(),
-            'updated_at': r.updated_at.isoformat(),
-        })
+    reports_qs = reports_qs.select_related('created_by').order_by('-analysis_date', '-updated_at')[:300]
+    items = [_serialize_report_summary(r) for r in reports_qs]
 
     return JsonResponse({
         'success': True,
@@ -5600,8 +6221,13 @@ def api_equity_reports_list(request):
 @csrf_exempt
 @require_POST
 def api_equity_report_save(request):
-    """Saves or updates an Equity Research Dossier Report in the database."""
+    """Saves or updates an Equity Research Dossier Report directly in the database."""
     user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research department personnel and Admins.'}, status=403)
+
     data = parse_request_json(request)
 
     report_id = data.get('report_id') or data.get('id')
@@ -5610,12 +6236,20 @@ def api_equity_report_save(request):
 
     symbol = _format_ticker_symbol(raw_symbol) if raw_symbol else (company_name[:15].upper() or 'TARGET')
     sector = (data.get('industrySector') or data.get('sector') or 'Equities & Advisory').strip()
+    department = (data.get('department') or _get_user_ia_department(user)).strip()
     recommendation = (data.get('recommendation') or 'Buy').strip()
     time_horizon = (data.get('timeHorizon') or data.get('time_horizon') or '12 - 24 Months').strip()
     comp_mode = (data.get('compMode') or data.get('comp_mode') or 'Peer Comparison (Target Co. vs Peers)').strip()
+    source_type = (data.get('source_type') or data.get('sourceType') or 'compiled').strip()
+    attached_file_name = (data.get('attached_file_name') or '').strip()
+    attached_file_base64 = data.get('attached_file_base64') or ''
 
     current_price = _safe_float(data.get('currentPrice') or data.get('current_price'))
     target_price = _safe_float(data.get('targetPrice') or data.get('target_price'))
+    analysis_date = _parse_date_flexible(
+        data.get('priceAsOn') or data.get('analysis_date') or data.get('analysisDate'),
+        default=timezone.now().date()
+    )
 
     report_payload = data.get('reportData') or data
     chart_image_url = data.get('chartImageData') or (report_payload.get('chartImageData') if isinstance(report_payload, dict) else '') or ''
@@ -5625,11 +6259,13 @@ def api_equity_report_save(request):
     full_dossier_data['stockQuery'] = symbol
     full_dossier_data['companyName'] = company_name
     full_dossier_data['currentPrice'] = str(current_price) if current_price > 0 else (full_dossier_data.get('currentPrice') or '')
+    full_dossier_data['priceAsOn'] = analysis_date.strftime('%Y-%m-%d') if analysis_date else ''
     full_dossier_data['targetPrice'] = str(target_price) if target_price > 0 else (full_dossier_data.get('targetPrice') or '')
     full_dossier_data['recommendation'] = recommendation
     full_dossier_data['compMode'] = comp_mode
     full_dossier_data['industrySector'] = sector
     full_dossier_data['timeHorizon'] = time_horizon
+    full_dossier_data['department'] = department
     if chart_image_url:
         full_dossier_data['chartImageData'] = chart_image_url
 
@@ -5642,6 +6278,8 @@ def api_equity_report_save(request):
         report.symbol = symbol
         report.company_name = company_name
         report.sector = sector
+        report.department = department
+        report.analysis_date = analysis_date
         report.current_price = current_price if current_price > 0 else None
         report.target_price = target_price if target_price > 0 else None
         report.recommendation = recommendation
@@ -5650,6 +6288,10 @@ def api_equity_report_save(request):
         report.report_data = full_dossier_data
         if chart_image_url:
             report.chart_image_url = chart_image_url
+        if attached_file_name:
+            report.attached_file_name = attached_file_name
+        if attached_file_base64:
+            report.attached_file_base64 = attached_file_base64
         report.version += 1
         report.save()
         action_msg = f"Updated equity research report for {company_name} ({symbol}) v{report.version}"
@@ -5657,6 +6299,8 @@ def api_equity_report_save(request):
         report = EquityResearchReport.objects.create(
             created_by=user,
             created_by_name=creator_name,
+            department=department,
+            analysis_date=analysis_date,
             symbol=symbol,
             company_name=company_name,
             sector=sector,
@@ -5667,27 +6311,175 @@ def api_equity_report_save(request):
             comp_mode=comp_mode,
             report_data=full_dossier_data,
             chart_image_url=chart_image_url,
+            source_type=source_type,
+            attached_file_name=attached_file_name,
+            attached_file_base64=attached_file_base64,
             version=1,
         )
-        action_msg = f"Created equity research report for {company_name} ({symbol})"
+        action_msg = f"Generated & saved equity research report for {company_name} ({symbol})"
 
-    if user:
-        ActivityLog.objects.create(user=user, action=action_msg)
+    # Automatically keep any linked StockRecommendation synchronized with report analysis price
+    if current_price > 0:
+        linked_rec = StockRecommendation.objects.filter(source_report=report).first()
+        if linked_rec:
+            linked_rec.recommended_price = current_price
+            if analysis_date:
+                linked_rec.recommendation_date = analysis_date
+            if target_price > 0:
+                linked_rec.target_price = target_price
+            linked_rec.save()
+
+    ActivityLog.objects.create(user=user, action=action_msg)
 
     return JsonResponse({
         'success': True,
-        'message': f"Report for {company_name} ({symbol}) saved successfully in database!",
+        'message': f"Report for {company_name} ({symbol}) saved directly in database!",
         'report_id': report.id,
-        'report': {
-            'id': report.id,
-            'symbol': report.symbol,
-            'company_name': report.company_name,
-            'current_price': str(report.current_price or ''),
-            'target_price': str(report.target_price or ''),
-            'recommendation': report.recommendation,
-            'version': report.version,
-            'updated_at': report.updated_at.isoformat(),
-        }
+        'report': _serialize_report_summary(report),
+    })
+
+
+@csrf_exempt
+@require_POST
+def api_equity_reports_bulk_import(request):
+    """
+    Bulk save generated reports till now into the database.
+    Accepts:
+      - multipart files: one or more .json dossier exports or .pdf research reports (plus optional metadata fields)
+      - OR JSON body { reports: [...] }
+    """
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    dept = _get_user_ia_department(user)
+    creator_name = user.name or user.email
+    saved_reports = []
+
+    files = request.FILES.getlist('files') or ([request.FILES['file']] if request.FILES.get('file') else [])
+    if files:
+        default_price = _safe_float(request.POST.get('current_price'))
+        default_target = _safe_float(request.POST.get('target_price'))
+        default_date = _parse_date_flexible(request.POST.get('analysis_date'), default=timezone.now().date())
+        default_rec = (request.POST.get('recommendation') or 'Buy').strip()
+        default_sector = (request.POST.get('sector') or 'Equities & Advisory').strip()
+        explicit_company = (request.POST.get('company_name') or '').strip()
+        explicit_symbol = (request.POST.get('symbol') or '').strip()
+
+        for f in files:
+            raw_bytes = f.read()
+            fname = f.name or 'report'
+            low_name = fname.lower()
+
+            if low_name.endswith('.json'):
+                try:
+                    parsed = json.loads(raw_bytes.decode('utf-8'))
+                    records = parsed if isinstance(parsed, list) else [parsed]
+                    for item in records:
+                        if not isinstance(item, dict):
+                            continue
+                        raw_q = (item.get('stockQuery') or item.get('ticker') or item.get('symbol') or fname.rsplit('.', 1)[0]).strip()
+                        sym, resolved_co, resolved_sec = _resolve_stock_ticker_smart(raw_q)
+                        co = (item.get('companyName') or item.get('company_name') or resolved_co or raw_q).strip()
+                        cmp_p = _safe_float(item.get('currentPrice') or item.get('current_price'))
+                        tgt_p = _safe_float(item.get('targetPrice') or item.get('target_price'))
+                        rep_dt = _parse_date_flexible(item.get('priceAsOn') or item.get('analysis_date'), default=timezone.now().date())
+                        rep = EquityResearchReport.objects.create(
+                            created_by=user,
+                            created_by_name=creator_name,
+                            department=item.get('department') or dept,
+                            analysis_date=rep_dt,
+                            symbol=sym or _format_ticker_symbol(raw_q),
+                            company_name=co,
+                            sector=item.get('industrySector') or item.get('sector') or resolved_sec or 'Equities & Advisory',
+                            current_price=cmp_p if cmp_p > 0 else None,
+                            target_price=tgt_p if tgt_p > 0 else None,
+                            recommendation=item.get('recommendation') or 'Buy',
+                            time_horizon=item.get('timeHorizon') or '12 - 24 Months',
+                            comp_mode=item.get('compMode') or 'Peer Comparison (Target Co. vs Peers)',
+                            report_data=item,
+                            chart_image_url=item.get('chartImageData') or '',
+                            source_type='json_import',
+                            attached_file_name=fname,
+                        )
+                        saved_reports.append(_serialize_report_summary(rep))
+                except Exception:
+                    continue
+            else:
+                # PDF or document report archive
+                base_guess = explicit_symbol or explicit_company or re.sub(r'[_\-\.]+', ' ', fname.rsplit('.', 1)[0]).strip()
+                base_guess = re.sub(r'\b(wisbees|research|report|equity|dossier|final)\b', '', base_guess, flags=re.IGNORECASE).strip() or fname.rsplit('.', 1)[0]
+                sym, resolved_co, resolved_sec = _resolve_stock_ticker_smart(base_guess)
+                co = explicit_company or resolved_co or base_guess
+                b64_str = f"data:{f.content_type or 'application/pdf'};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
+                rep = EquityResearchReport.objects.create(
+                    created_by=user,
+                    created_by_name=creator_name,
+                    department=dept,
+                    analysis_date=default_date,
+                    symbol=sym,
+                    company_name=co,
+                    sector=default_sector if default_sector != 'Equities & Advisory' else (resolved_sec or 'Equities & Advisory'),
+                    current_price=default_price if default_price > 0 else None,
+                    target_price=default_target if default_target > 0 else None,
+                    recommendation=default_rec,
+                    source_type='uploaded_pdf',
+                    attached_file_name=fname,
+                    attached_file_base64=b64_str,
+                    report_data={
+                        'stockQuery': sym,
+                        'companyName': co,
+                        'currentPrice': str(default_price) if default_price > 0 else '',
+                        'targetPrice': str(default_target) if default_target > 0 else '',
+                        'priceAsOn': default_date.strftime('%Y-%m-%d') if default_date else '',
+                        'recommendation': default_rec,
+                        'attachedFileName': fname,
+                    }
+                )
+                saved_reports.append(_serialize_report_summary(rep))
+    else:
+        body = parse_request_json(request)
+        items_in = body.get('reports') or []
+        for item in items_in:
+            if not isinstance(item, dict):
+                continue
+            raw_q = (item.get('symbol') or item.get('stockQuery') or item.get('company_name') or item.get('companyName') or '').strip()
+            if not raw_q:
+                continue
+            sym, resolved_co, resolved_sec = _resolve_stock_ticker_smart(raw_q)
+            co = (item.get('company_name') or item.get('companyName') or resolved_co or sym).strip()
+            cmp_p = _safe_float(item.get('current_price') or item.get('currentPrice'))
+            tgt_p = _safe_float(item.get('target_price') or item.get('targetPrice'))
+            rep_dt = _parse_date_flexible(item.get('analysis_date') or item.get('priceAsOn'), default=timezone.now().date())
+            rep = EquityResearchReport.objects.create(
+                created_by=user,
+                created_by_name=creator_name,
+                department=item.get('department') or dept,
+                analysis_date=rep_dt,
+                symbol=sym,
+                company_name=co,
+                sector=item.get('sector') or item.get('industrySector') or resolved_sec or 'Equities & Advisory',
+                current_price=cmp_p if cmp_p > 0 else None,
+                target_price=tgt_p if tgt_p > 0 else None,
+                recommendation=item.get('recommendation') or 'Buy',
+                time_horizon=item.get('time_horizon') or '12 - 24 Months',
+                report_data=item,
+                source_type='manual_entry',
+            )
+            saved_reports.append(_serialize_report_summary(rep))
+
+    if not saved_reports:
+        return JsonResponse({'error': 'No valid report files or entries could be saved.'}, status=400)
+
+    ActivityLog.objects.create(user=user, action=f"Bulk imported {len(saved_reports)} equity research reports into DB")
+
+    return JsonResponse({
+        'success': True,
+        'count': len(saved_reports),
+        'reports': saved_reports,
+        'message': f"Successfully saved {len(saved_reports)} generated report(s) into database!",
     })
 
 
@@ -5695,9 +6487,15 @@ def api_equity_report_save(request):
 @require_GET
 def api_equity_report_detail(request, pk):
     """Fetches a saved equity research report by ID for viewing or editing."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
     report = get_object_or_404(EquityResearchReport, pk=pk, is_archived=False)
 
-    # Ensure chart image is preserved in report_data
+    # Ensure chart image and canonical fields are preserved in report_data
     full_data = dict(report.report_data) if report.report_data else {}
     if not full_data.get('chartImageData') and report.chart_image_url:
         full_data['chartImageData'] = report.chart_image_url
@@ -5709,6 +6507,8 @@ def api_equity_report_detail(request, pk):
         full_data['currentPrice'] = str(report.current_price)
     if not full_data.get('targetPrice') and report.target_price:
         full_data['targetPrice'] = str(report.target_price)
+    if not full_data.get('priceAsOn') and report.analysis_date:
+        full_data['priceAsOn'] = report.analysis_date.strftime('%Y-%m-%d')
     if not full_data.get('recommendation'):
         full_data['recommendation'] = report.recommendation
     if not full_data.get('compMode'):
@@ -5718,24 +6518,13 @@ def api_equity_report_detail(request, pk):
     if not full_data.get('timeHorizon'):
         full_data['timeHorizon'] = report.time_horizon
 
+    payload = _serialize_report_summary(report)
+    payload['report_data'] = full_data
+    payload['attached_file_base64'] = report.attached_file_base64 or ''
+
     return JsonResponse({
         'success': True,
-        'report': {
-            'id': report.id,
-            'symbol': report.symbol,
-            'company_name': report.company_name,
-            'sector': report.sector,
-            'current_price': str(report.current_price) if report.current_price is not None else '',
-            'target_price': str(report.target_price) if report.target_price is not None else '',
-            'recommendation': report.recommendation,
-            'time_horizon': report.time_horizon,
-            'comp_mode': report.comp_mode,
-            'created_by_name': report.created_by_name or 'WisBees Analyst',
-            'version': report.version,
-            'created_at': report.created_at.isoformat(),
-            'updated_at': report.updated_at.isoformat(),
-            'report_data': full_data,
-        }
+        'report': payload,
     })
 
 
@@ -5743,18 +6532,526 @@ def api_equity_report_detail(request, pk):
 @require_http_methods(['POST', 'DELETE'])
 def api_equity_report_delete(request, pk):
     """Soft deletes/archives an equity research report."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
     report = get_object_or_404(EquityResearchReport, pk=pk)
     report.is_archived = True
     report.save()
 
-    user = get_current_user(request)
-    if user:
-        ActivityLog.objects.create(
-            user=user,
-            action=f"Deleted equity research report #{report.id} ({report.symbol} - {report.company_name})"
-        )
+    ActivityLog.objects.create(
+        user=user,
+        action=f"Deleted equity research report #{report.id} ({report.symbol} - {report.company_name})"
+    )
 
     return JsonResponse({
         'success': True,
         'message': f"Report #{pk} for {report.company_name} deleted successfully.",
     })
+
+
+# ─────────────────────────────────────────────────────────────
+# PORTFOLIO DATA MANAGEMENT (EQUITY RESEARCH GROUP ONGOING TRACKER)
+# ─────────────────────────────────────────────────────────────
+
+def _serialize_portfolio_entry(e: PortfolioStockEntry) -> dict:
+    entry_p = float(e.entry_price) if e.entry_price is not None else None
+    live_p = float(e.live_price) if e.live_price is not None else entry_p
+    target_p = float(e.target_price) if e.target_price is not None else None
+    stop_p = float(e.stop_loss) if e.stop_loss is not None else None
+
+    return_pct = None
+    if entry_p and entry_p > 0 and live_p and live_p > 0:
+        return_pct = round(((live_p - entry_p) / entry_p) * 100.0, 2)
+
+    upside_pct = None
+    if live_p and live_p > 0 and target_p and target_p > 0:
+        upside_pct = round(((target_p - live_p) / live_p) * 100.0, 2)
+
+    return {
+        'id': e.id,
+        'department': e.department,
+        'presentation_date': e.presentation_date.strftime('%Y-%m-%d') if e.presentation_date else '',
+        'presented_by': e.presented_by,
+        'symbol': e.symbol,
+        'company_name': e.company_name,
+        'sector': e.sector,
+        'market_cap_category': e.market_cap_category,
+        'entry_price': entry_p,
+        'live_price': live_p,
+        'last_price_update': e.last_price_update.strftime('%Y-%m-%d %H:%M') if e.last_price_update else None,
+        'target_price': target_p,
+        'stop_loss': stop_p,
+        'recommendation': e.recommendation,
+        'holding_status': e.holding_status,
+        'allocation_pct': float(e.allocation_pct) if e.allocation_pct is not None else None,
+        'quantity': float(e.quantity) if e.quantity is not None else None,
+        'source_report_id': e.source_report_id,
+        'thesis_summary': e.thesis_summary,
+        'remarks': e.remarks,
+        'custom_fields': e.custom_fields or {},
+        'return_pct': return_pct,
+        'upside_pct': upside_pct,
+        'created_by_name': e.created_by.name if e.created_by else 'WisBees Research',
+        'updated_at': e.updated_at.isoformat(),
+    }
+
+
+@csrf_exempt
+@require_GET
+def api_portfolio_list(request):
+    """List ongoing Equity Research Group portfolio entries and custom schema columns."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    q = (request.GET.get('q') or '').strip()
+    status_filter = (request.GET.get('status') or 'all').strip()
+    dept = _get_user_ia_department(user)
+
+    qs = PortfolioStockEntry.objects.select_related('created_by', 'source_report').order_by('-presentation_date', '-created_at')
+    if q:
+        qs = qs.filter(
+            Q(symbol__icontains=q) | Q(company_name__icontains=q) | Q(sector__icontains=q) | Q(presented_by__icontains=q)
+        )
+    if status_filter and status_filter != 'all':
+        qs = qs.filter(holding_status__iexact=status_filter)
+
+    entries = [_serialize_portfolio_entry(e) for e in qs]
+    cfg = PortfolioColumnConfig.objects.filter(department='IA - Research').first()
+    custom_columns = cfg.custom_columns if cfg and isinstance(cfg.custom_columns, list) else []
+
+    valid_returns = [e['return_pct'] for e in entries if e['return_pct'] is not None]
+    avg_return_pct = round(sum(valid_returns) / len(valid_returns), 2) if valid_returns else 0.0
+
+    return JsonResponse({
+        'success': True,
+        'count': len(entries),
+        'avg_return_pct': avg_return_pct,
+        'custom_columns': custom_columns,
+        'entries': entries,
+    })
+
+
+@csrf_exempt
+@require_POST
+def api_portfolio_create(request):
+    """Create a Portfolio Stock Entry and auto-fetch its live market price."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    data = parse_request_json(request)
+    raw_input = (data.get('symbol') or data.get('company_name') or '').strip()
+    if not raw_input:
+        return JsonResponse({'error': 'Stock symbol or company name is required.'}, status=400)
+
+    resolved_sym, resolved_name, resolved_sector = _resolve_stock_ticker_smart(raw_input)
+    symbol = resolved_sym or _format_ticker_symbol(raw_input)
+    company_name = (data.get('company_name') or resolved_name or symbol).strip()
+    sector = (data.get('sector') or resolved_sector or 'Equities').strip()
+
+    live_price = _fetch_stock_live_price(symbol)
+    entry_price_val = _safe_float(data.get('entry_price'))
+    if entry_price_val <= 0 and live_price > 0:
+        entry_price_val = live_price
+
+    source_report = None
+    if data.get('source_report_id'):
+        source_report = EquityResearchReport.objects.filter(pk=data['source_report_id'], is_archived=False).first()
+
+    entry = PortfolioStockEntry.objects.create(
+        department=(data.get('department') or _get_user_ia_department(user)).strip(),
+        created_by=user,
+        presentation_date=_parse_date_flexible(data.get('presentation_date'), default=timezone.now().date()),
+        presented_by=(data.get('presented_by') or user.name or '').strip(),
+        symbol=symbol,
+        company_name=company_name,
+        sector=sector,
+        market_cap_category=(data.get('market_cap_category') or '').strip(),
+        entry_price=entry_price_val if entry_price_val > 0 else None,
+        live_price=live_price if live_price > 0 else (entry_price_val if entry_price_val > 0 else None),
+        last_price_update=timezone.now() if live_price > 0 else None,
+        target_price=_safe_float(data.get('target_price')) if data.get('target_price') not in (None, '') else None,
+        stop_loss=_safe_float(data.get('stop_loss')) if data.get('stop_loss') not in (None, '') else None,
+        recommendation=(data.get('recommendation') or 'Buy').strip(),
+        holding_status=(data.get('holding_status') or 'Active').strip(),
+        allocation_pct=_safe_float(data.get('allocation_pct')) if data.get('allocation_pct') not in (None, '') else None,
+        quantity=_safe_float(data.get('quantity')) if data.get('quantity') not in (None, '') else None,
+        source_report=source_report,
+        thesis_summary=(data.get('thesis_summary') or '').strip(),
+        remarks=(data.get('remarks') or '').strip(),
+        custom_fields=data.get('custom_fields') if isinstance(data.get('custom_fields'), dict) else {},
+    )
+
+    ActivityLog.objects.create(user=user, action=f"Added portfolio entry: {company_name} ({symbol})")
+
+    return JsonResponse({
+        'success': True,
+        'message': f"Added {company_name} ({symbol}) with live price ₹{entry.live_price or 'N/A'}!",
+        'entry': _serialize_portfolio_entry(entry),
+    })
+
+
+@csrf_exempt
+@require_http_methods(['POST', 'PUT'])
+def api_portfolio_update(request, pk):
+    """Update manual fields or refresh live price on a Portfolio Stock Entry."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    entry = get_object_or_404(PortfolioStockEntry, pk=pk)
+    data = parse_request_json(request)
+
+    symbol_changed = False
+    if 'symbol' in data and (data['symbol'] or '').strip():
+        new_sym = _format_ticker_symbol(data['symbol'])
+        if new_sym != entry.symbol:
+            entry.symbol = new_sym
+            symbol_changed = True
+
+    if 'company_name' in data and data['company_name'] is not None:
+        entry.company_name = str(data['company_name']).strip()
+    if 'presentation_date' in data and data['presentation_date']:
+        parsed_dt = _parse_date_flexible(data['presentation_date'])
+        if parsed_dt:
+            entry.presentation_date = parsed_dt
+    if 'presented_by' in data:
+        entry.presented_by = str(data['presented_by'] or '').strip()
+    if 'sector' in data:
+        entry.sector = str(data['sector'] or '').strip()
+    if 'market_cap_category' in data:
+        entry.market_cap_category = str(data['market_cap_category'] or '').strip()
+    if 'recommendation' in data:
+        entry.recommendation = str(data['recommendation'] or 'Buy').strip()
+    if 'holding_status' in data:
+        entry.holding_status = str(data['holding_status'] or 'Active').strip()
+    if 'thesis_summary' in data:
+        entry.thesis_summary = str(data['thesis_summary'] or '').strip()
+    if 'remarks' in data:
+        entry.remarks = str(data['remarks'] or '').strip()
+
+    for num_field in ('entry_price', 'target_price', 'stop_loss', 'allocation_pct', 'quantity'):
+        if num_field in data:
+            val = data[num_field]
+            setattr(entry, num_field, _safe_float(val) if val not in (None, '') else None)
+
+    if 'custom_fields' in data and isinstance(data['custom_fields'], dict):
+        merged = dict(entry.custom_fields or {})
+        merged.update(data['custom_fields'])
+        entry.custom_fields = merged
+
+    if symbol_changed or data.get('refresh_live_price'):
+        live_p = _fetch_stock_live_price(entry.symbol)
+        if live_p > 0:
+            entry.live_price = live_p
+            entry.last_price_update = timezone.now()
+
+    entry.save()
+
+    return JsonResponse({
+        'success': True,
+        'message': f"Updated {entry.company_name} ({entry.symbol})",
+        'entry': _serialize_portfolio_entry(entry),
+    })
+
+
+@csrf_exempt
+@require_http_methods(['POST', 'DELETE'])
+def api_portfolio_delete(request, pk):
+    """Delete a Portfolio Stock Entry."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    entry = get_object_or_404(PortfolioStockEntry, pk=pk)
+    label = f"{entry.company_name} ({entry.symbol})"
+    entry.delete()
+    ActivityLog.objects.create(user=user, action=f"Deleted portfolio entry: {label}")
+    return JsonResponse({'success': True, 'message': f"Deleted {label} from portfolio data."})
+
+
+@csrf_exempt
+@require_POST
+def api_portfolio_refresh_prices(request):
+    """Refresh live market prices concurrently for all Portfolio Stock Entries."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    entries = list(PortfolioStockEntry.objects.all())
+    price_map = _fetch_live_prices_parallel([e.symbol for e in entries])
+    updated_count = 0
+    now = timezone.now()
+
+    for e in entries:
+        live_p = price_map.get(e.symbol, 0.0)
+        if live_p > 0:
+            e.live_price = live_p
+            e.last_price_update = now
+            e.save()
+            updated_count += 1
+
+    return JsonResponse({
+        'success': True,
+        'updated_count': updated_count,
+        'message': f"Refreshed live prices for {updated_count} portfolio entries.",
+    })
+
+
+@csrf_exempt
+@require_POST
+def api_portfolio_columns(request):
+    """Save custom manual column definitions for Portfolio Data Management."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    data = parse_request_json(request)
+    cols = data.get('custom_columns')
+    if not isinstance(cols, list):
+        return JsonResponse({'error': 'custom_columns list is required.'}, status=400)
+
+    cleaned = []
+    for c in cols:
+        if isinstance(c, dict) and c.get('key') and c.get('label'):
+            cleaned.append({
+                'key': re.sub(r'[^a-zA-Z0-9_]', '_', str(c['key']).strip().lower()),
+                'label': str(c['label']).strip(),
+                'type': str(c.get('type') or 'text').strip(),
+            })
+
+    cfg, _ = PortfolioColumnConfig.objects.get_or_create(department='IA - Research')
+    cfg.custom_columns = cleaned
+    cfg.save()
+
+    return JsonResponse({
+        'success': True,
+        'custom_columns': cfg.custom_columns,
+        'message': 'Portfolio columns updated successfully.',
+    })
+
+
+@csrf_exempt
+@require_POST
+def api_portfolio_import(request):
+    """
+    Import Excel (.xlsx) or CSV data into Portfolio Data Management.
+    Standard fields map automatically; extra spreadsheet columns are saved as custom columns & custom_fields,
+    and live prices are fetched concurrently for every imported stock!
+    """
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
+
+    if request.FILES.get('file'):
+        f = request.FILES['file']
+        headers, rows_input = _parse_uploaded_spreadsheet(f.read(), f.name)
+    else:
+        body = parse_request_json(request)
+        rows_input = body.get('rows') or []
+        headers = list(rows_input[0].keys()) if rows_input and isinstance(rows_input[0], dict) else []
+
+    if not rows_input:
+        return JsonResponse({'error': 'No rows found in uploaded file.'}, status=400)
+
+    STANDARD_MAP = {
+        'presentation_date': {'presentation date', 'date', 'presented on', 'date of presentation', 'analysis date'},
+        'presented_by': {'presented by', 'presenter', 'analyst', 'owner', 'name of analyst'},
+        'symbol': {'symbol', 'ticker', 'stock symbol', 'nse ticker', 'nse code'},
+        'company_name': {'company', 'companies', 'company name', 'stock', 'stock name', 'scrip', 'name'},
+        'sector': {'sector', 'industry', 'industry sector'},
+        'market_cap_category': {'market cap', 'cap', 'market cap category', 'mcap'},
+        'entry_price': {'entry price', 'price', 'price at presentation', 'prices when picked', 'cmp at entry', 'buy price', 'recommended price'},
+        'target_price': {'target', 'target price', 'tp'},
+        'stop_loss': {'stop loss', 'sl'},
+        'recommendation': {'recommendation', 'call', 'rating', 'view', 'action'},
+        'holding_status': {'status', 'holding status', 'stage'},
+        'allocation_pct': {'allocation', 'allocation %', 'weight', 'weight %'},
+        'quantity': {'qty', 'quantity', 'shares'},
+        'thesis_summary': {'thesis', 'thesis summary', 'rationale', 'investment thesis', 'catalysts'},
+        'remarks': {'remarks', 'notes', 'comments', 'update'},
+    }
+
+    header_to_field = {}
+    extra_columns = []
+    for h in headers:
+        hl = str(h).strip().lower()
+        mapped_field = None
+        for field_name, aliases in STANDARD_MAP.items():
+            if hl in aliases:
+                mapped_field = field_name
+                break
+        if mapped_field:
+            header_to_field[h] = mapped_field
+        else:
+            # Skip live price / return columns if present since system computes live price
+            if hl in {'live price', 'current price', 'prices today', 'cmp', 'return %', 'increase/decrease'}:
+                continue
+            col_key = re.sub(r'[^a-z0-9_]+', '_', hl).strip('_') or f'col_{len(extra_columns)+1}'
+            header_to_field[h] = f'custom:{col_key}'
+            extra_columns.append({'key': col_key, 'label': str(h).strip(), 'type': 'text'})
+
+    cfg, _ = PortfolioColumnConfig.objects.get_or_create(department='IA - Research')
+    existing_cols = cfg.custom_columns if isinstance(cfg.custom_columns, list) else []
+    existing_keys = {c['key'] for c in existing_cols if isinstance(c, dict) and 'key' in c}
+    for ec in extra_columns:
+        if ec['key'] not in existing_keys:
+            existing_cols.append(ec)
+            existing_keys.add(ec['key'])
+    cfg.custom_columns = existing_cols
+    cfg.save()
+
+    parsed_entries = []
+    dept = _get_user_ia_department(user)
+    for row in rows_input:
+        if not isinstance(row, dict):
+            continue
+        mapped_vals = {}
+        custom_vals = {}
+        for h, val in row.items():
+            target = header_to_field.get(h)
+            if not target:
+                continue
+            if target.startswith('custom:'):
+                custom_vals[target.split(':', 1)[1]] = val
+            else:
+                mapped_vals[target] = val
+
+        sym_or_comp = mapped_vals.get('symbol') or mapped_vals.get('company_name') or ''
+        if not sym_or_comp:
+            continue
+        sym, res_co, res_sec = _resolve_stock_ticker_smart(sym_or_comp)
+        parsed_entries.append({
+            'symbol': sym,
+            'company_name': mapped_vals.get('company_name') or res_co or sym,
+            'sector': mapped_vals.get('sector') or res_sec or 'Equities',
+            'presentation_date': _parse_date_flexible(mapped_vals.get('presentation_date'), default=timezone.now().date()),
+            'presented_by': mapped_vals.get('presented_by') or user.name or '',
+            'market_cap_category': mapped_vals.get('market_cap_category') or '',
+            'entry_price': _safe_float(str(mapped_vals.get('entry_price') or '').replace(',', '').replace('₹', '')) or None,
+            'target_price': _safe_float(str(mapped_vals.get('target_price') or '').replace(',', '').replace('₹', '')) or None,
+            'stop_loss': _safe_float(str(mapped_vals.get('stop_loss') or '').replace(',', '').replace('₹', '')) or None,
+            'recommendation': mapped_vals.get('recommendation') or 'Buy',
+            'holding_status': mapped_vals.get('holding_status') or 'Active',
+            'allocation_pct': _safe_float(str(mapped_vals.get('allocation_pct') or '').replace('%', '')) or None,
+            'quantity': _safe_float(str(mapped_vals.get('quantity') or '').replace(',', '')) or None,
+            'thesis_summary': mapped_vals.get('thesis_summary') or '',
+            'remarks': mapped_vals.get('remarks') or '',
+            'custom_fields': custom_vals,
+        })
+
+    if not parsed_entries:
+        return JsonResponse({'error': 'Could not find a Stock Symbol or Company column in the uploaded sheet.'}, status=400)
+
+    price_map = _fetch_live_prices_parallel([p['symbol'] for p in parsed_entries])
+    now = timezone.now()
+    created = 0
+    for p in parsed_entries:
+        live_p = price_map.get(p['symbol'], 0.0)
+        entry_p = p['entry_price'] or (live_p if live_p > 0 else None)
+        PortfolioStockEntry.objects.create(
+            department=dept,
+            created_by=user,
+            presentation_date=p['presentation_date'],
+            presented_by=p['presented_by'],
+            symbol=p['symbol'],
+            company_name=p['company_name'],
+            sector=p['sector'],
+            market_cap_category=p['market_cap_category'],
+            entry_price=entry_p,
+            live_price=live_p if live_p > 0 else entry_p,
+            last_price_update=now if live_p > 0 else None,
+            target_price=p['target_price'],
+            stop_loss=p['stop_loss'],
+            recommendation=p['recommendation'],
+            holding_status=p['holding_status'],
+            allocation_pct=p['allocation_pct'],
+            quantity=p['quantity'],
+            thesis_summary=p['thesis_summary'],
+            remarks=p['remarks'],
+            custom_fields=p['custom_fields'],
+        )
+        created += 1
+
+    ActivityLog.objects.create(user=user, action=f"Imported {created} rows into Equity Research Portfolio Data Management")
+
+    return JsonResponse({
+        'success': True,
+        'created_count': created,
+        'custom_columns': cfg.custom_columns,
+        'message': f"Imported {created} portfolio entries with live prices!",
+    })
+
+
+@csrf_exempt
+@require_GET
+def api_portfolio_export(request):
+    """Export all Portfolio Data Management rows (including custom columns) to CSV."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Forbidden'}, status=403)
+
+    cfg = PortfolioColumnConfig.objects.filter(department='IA - Research').first()
+    custom_cols = cfg.custom_columns if cfg and isinstance(cfg.custom_columns, list) else []
+    entries = PortfolioStockEntry.objects.all().order_by('-presentation_date', '-created_at')
+
+    response = HttpResponse(content_type='text/csv')
+    response['Content-Disposition'] = f'attachment; filename="Equity_Research_Portfolio_{timezone.now().strftime("%Y%m%d")}.csv"'
+    writer = csv.writer(response)
+
+    base_headers = [
+        'Presentation Date', 'Presented By', 'Company Name', 'Symbol', 'Sector',
+        'Market Cap Category', 'Entry Price', 'Live Price', 'Return %', 'Target Price',
+        'Stop Loss', 'Recommendation', 'Status', 'Allocation %', 'Quantity',
+        'Thesis Summary', 'Remarks'
+    ]
+    custom_headers = [c['label'] for c in custom_cols]
+    writer.writerow(base_headers + custom_headers)
+
+    for e in entries:
+        ser = _serialize_portfolio_entry(e)
+        row = [
+            ser['presentation_date'],
+            ser['presented_by'],
+            ser['company_name'],
+            ser['symbol'],
+            ser['sector'],
+            ser['market_cap_category'],
+            ser['entry_price'] if ser['entry_price'] is not None else '',
+            ser['live_price'] if ser['live_price'] is not None else '',
+            f"{ser['return_pct']}%" if ser['return_pct'] is not None else '',
+            ser['target_price'] if ser['target_price'] is not None else '',
+            ser['stop_loss'] if ser['stop_loss'] is not None else '',
+            ser['recommendation'],
+            ser['holding_status'],
+            ser['allocation_pct'] if ser['allocation_pct'] is not None else '',
+            ser['quantity'] if ser['quantity'] is not None else '',
+            ser['thesis_summary'],
+            ser['remarks'],
+        ]
+        for c in custom_cols:
+            row.append((ser['custom_fields'] or {}).get(c['key'], ''))
+        writer.writerow(row)
+
+    return response

@@ -491,6 +491,8 @@ class StockRecommendation(models.Model):
         ('Closed', 'Closed'),
     ]
     created_by = models.ForeignKey(OperationUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='stock_recommendations')
+    department = models.CharField(max_length=100, default='IA - Research', db_index=True)
+    source_report = models.ForeignKey('EquityResearchReport', on_delete=models.SET_NULL, null=True, blank=True, related_name='tracked_recommendations')
     symbol = models.CharField(max_length=50, verbose_name="Stock Symbol / Ticker")
     company_name = models.CharField(max_length=150, verbose_name="Company Name")
     sector = models.CharField(max_length=100, blank=True, default='Equities')
@@ -522,6 +524,8 @@ class StockRecommendation(models.Model):
 class EquityResearchReport(models.Model):
     created_by = models.ForeignKey(OperationUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='equity_reports')
     created_by_name = models.CharField(max_length=150, blank=True, default='')
+    department = models.CharField(max_length=100, default='IA - Research', db_index=True)
+    analysis_date = models.DateField(null=True, blank=True, db_index=True)
     symbol = models.CharField(max_length=50, verbose_name="Stock Symbol / Ticker", db_index=True)
     company_name = models.CharField(max_length=150, verbose_name="Company Name", db_index=True)
     sector = models.CharField(max_length=100, blank=True, default='Equities & Advisory')
@@ -532,6 +536,9 @@ class EquityResearchReport(models.Model):
     comp_mode = models.CharField(max_length=100, default='Peer Comparison (Target Co. vs Peers)')
     report_data = models.JSONField(default=dict, blank=True, help_text="Complete JSON payload of the dossier")
     chart_image_url = models.TextField(blank=True, default='', help_text="Base64 or URL of technical chart")
+    source_type = models.CharField(max_length=30, default='compiled')  # compiled, json_import, uploaded_pdf, manual_entry
+    attached_file_name = models.CharField(max_length=255, blank=True, default='')
+    attached_file_base64 = models.TextField(blank=True, default='', help_text="Optional uploaded PDF/document base64 for archived reports")
     version = models.IntegerField(default=1)
     is_archived = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -544,6 +551,59 @@ class EquityResearchReport(models.Model):
 
     def __str__(self):
         return f"{self.symbol} - {self.company_name} ({self.recommendation}) [{self.updated_at.strftime('%Y-%m-%d')}]"
+
+
+class PortfolioColumnConfig(models.Model):
+    department = models.CharField(max_length=100, unique=True, default='IA - Research')
+    custom_columns = models.JSONField(default=list, blank=True, help_text="List of custom manual columns {key, label, type}")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Portfolio Column Config"
+        verbose_name_plural = "Portfolio Column Configs"
+
+    def __str__(self):
+        return f"Portfolio Columns ({self.department})"
+
+
+class PortfolioStockEntry(models.Model):
+    HOLDING_STATUS_CHOICES = [
+        ('Presented', 'Presented'),
+        ('Active', 'Active'),
+        ('Watchlist', 'Watchlist'),
+        ('Exited', 'Exited'),
+    ]
+    department = models.CharField(max_length=100, default='IA - Research', db_index=True)
+    created_by = models.ForeignKey(OperationUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='portfolio_entries')
+    presentation_date = models.DateField(default=timezone.now, db_index=True)
+    presented_by = models.CharField(max_length=150, blank=True, default='')
+    symbol = models.CharField(max_length=50, db_index=True)
+    company_name = models.CharField(max_length=150, db_index=True)
+    sector = models.CharField(max_length=100, blank=True, default='Equities')
+    market_cap_category = models.CharField(max_length=50, blank=True, default='')
+    entry_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    live_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    last_price_update = models.DateTimeField(null=True, blank=True)
+    target_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    stop_loss = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    recommendation = models.CharField(max_length=30, default='Buy')
+    holding_status = models.CharField(max_length=40, choices=HOLDING_STATUS_CHOICES, default='Active')
+    allocation_pct = models.DecimalField(max_digits=6, decimal_places=2, null=True, blank=True)
+    quantity = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    source_report = models.ForeignKey(EquityResearchReport, on_delete=models.SET_NULL, null=True, blank=True, related_name='portfolio_entries')
+    thesis_summary = models.TextField(blank=True, default='')
+    remarks = models.TextField(blank=True, default='')
+    custom_fields = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Portfolio Stock Entry"
+        verbose_name_plural = "Portfolio Stock Entries"
+        ordering = ['-presentation_date', '-created_at']
+
+    def __str__(self):
+        return f"{self.company_name} ({self.symbol}) - {self.presentation_date}"
 
 
 # ─────────────────────────────────────────────────────────────

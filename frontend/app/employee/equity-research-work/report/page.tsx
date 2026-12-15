@@ -26,6 +26,7 @@ import {
   Search,
 } from 'lucide-react';
 import { getOpsBaseUrl } from '@/lib/api';
+import { EquityResearchTabs } from '@/components/EquityResearchTabs';
 
 interface PeerCol {
   id: number;
@@ -362,23 +363,32 @@ export default function EquityResearchReportPage() {
   const dossierRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    try {
-      const saved = sessionStorage.getItem('equity_research_report_data') || localStorage.getItem('equity_research_report_data');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        setReportData(parsed);
-        if (parsed.compMode) setCurrentCompMode(parsed.compMode);
-        if (parsed.textAlignment) setTextAlignment(parsed.textAlignment);
-        if (parsed.tableAlignment) setTableAlignment(parsed.tableAlignment);
-        if (parsed.chartImageMaxHeight) setCurrentChartHeight(Number(parsed.chartImageMaxHeight));
-        if (parsed.chartImageWidth) setCurrentChartWidth(parsed.chartImageWidth);
-        if (parsed.reportId) setSavedDbId(Number(parsed.reportId));
+    const init = async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const queryReportId = params.get('id');
+        if (queryReportId) {
+          await handleLoadSavedReport(Number(queryReportId));
+          return;
+        }
+        const saved = sessionStorage.getItem('equity_research_report_data') || localStorage.getItem('equity_research_report_data');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          setReportData(parsed);
+          if (parsed.compMode) setCurrentCompMode(parsed.compMode);
+          if (parsed.textAlignment) setTextAlignment(parsed.textAlignment);
+          if (parsed.tableAlignment) setTableAlignment(parsed.tableAlignment);
+          if (parsed.chartImageMaxHeight) setCurrentChartHeight(Number(parsed.chartImageMaxHeight));
+          if (parsed.chartImageWidth) setCurrentChartWidth(parsed.chartImageWidth);
+          if (parsed.reportId) setSavedDbId(Number(parsed.reportId));
+        }
+      } catch (err) {
+        console.error('Failed to load report data:', err);
+      } finally {
+        setLoading(false);
       }
-    } catch (err) {
-      console.error('Failed to load report data:', err);
-    } finally {
-      setLoading(false);
-    }
+    };
+    init();
   }, []);
 
   // ── Print Mode Isolation (Neutralize Dark Mode -> Pure White Paper) ──
@@ -818,6 +828,9 @@ export default function EquityResearchReportPage() {
 
   return (
     <div className="w-full pb-16 print:pb-0 font-sans">
+      <div className="max-w-4xl mx-auto mb-4 print:hidden">
+        <EquityResearchTabs />
+      </div>
       
       {/* ── Scoped Print Styles ── */}
       <style dangerouslySetInnerHTML={{ __html: `
@@ -985,11 +998,11 @@ export default function EquityResearchReportPage() {
             id="er-save-db-btn"
             onClick={handleSaveReportToDb}
             disabled={savingToDb}
-            title="Save or update this report in cloud database"
+            title="Sync any inline report changes to database"
             className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold border border-emerald-500 shadow-md shadow-emerald-600/20 transition-all cursor-pointer active:scale-95 disabled:opacity-50"
           >
-            <Database className={`w-3.5 h-3.5 ${savingToDb ? 'animate-spin' : ''}`} />
-            {savingToDb ? 'Saving to DB…' : savedDbId ? `Update in DB (#${savedDbId})` : 'Save to DB'}
+            <CheckCircle2 className={`w-3.5 h-3.5 ${savingToDb ? 'animate-spin' : ''}`} />
+            {savingToDb ? 'Syncing Changes…' : savedDbId ? `Synced Report #${savedDbId}` : 'Sync Report Changes'}
           </button>
 
           <button
@@ -1702,7 +1715,7 @@ export default function EquityResearchReportPage() {
                   <FolderOpen className="w-10 h-10 text-slate-300 dark:text-slate-600" />
                   <span className="text-sm font-bold text-slate-700 dark:text-slate-300">No Saved Reports Found</span>
                   <p className="text-xs text-slate-400 max-w-sm">
-                    {historySearch ? 'No reports matched your search query.' : 'Click "Save to DB" on the report view or compiler hub to save reports.'}
+                    {historySearch ? 'No reports matched your search query.' : 'No reports have been generated yet. Compile a report in the Compiler to auto-save it here.'}
                   </p>
                 </div>
               ) : (
