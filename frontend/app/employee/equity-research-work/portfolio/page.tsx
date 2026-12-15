@@ -51,6 +51,49 @@ interface PortfolioEntry {
   custom_fields: Record<string, string>;
   return_pct: number | null;
   upside_pct: number | null;
+  chart_100d?: number[];
+}
+
+function Sparkline100Day({ values }: { values?: number[] }) {
+  if (!values || values.length < 2) {
+    return <span className="text-[10px] text-slate-400 italic">No chart</span>;
+  }
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const range = max - min || 1;
+  const first = values[0];
+  const last = values[values.length - 1];
+  const isUp = last >= first;
+  const stroke = isUp ? '#10b981' : '#ef4444';
+  const w = 112;
+  const h = 32;
+  const step = w / Math.max(1, values.length - 1);
+
+  const pts = values
+    .map((v, idx) => {
+      const x = (idx * step).toFixed(1);
+      const y = (h - ((v - min) / range) * (h - 4) - 2).toFixed(1);
+      return `${x},${y}`;
+    })
+    .join(' ');
+
+  return (
+    <div className="flex flex-col items-center gap-0.5">
+      <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} className="overflow-visible">
+        <polyline fill="none" stroke={stroke} strokeWidth="1.75" points={pts} strokeLinejoin="round" strokeLinecap="round" />
+      </svg>
+      <span className={`text-[9px] font-bold ${isUp ? 'text-emerald-600' : 'text-red-500'}`}>
+        {(((last - first) / (first || 1)) * 100).toFixed(1)}% (100D)
+      </span>
+    </div>
+  );
+}
+
+function formatDisplayTicker(sym: string) {
+  if (!sym) return '';
+  if (sym.endsWith('.NS')) return `NSE:${sym.replace('.NS', '')}`;
+  if (sym.endsWith('.BO')) return `BSE:${sym.replace('.BO', '')}`;
+  return sym;
 }
 
 export default function PortfolioDataManagementPage() {
@@ -71,10 +114,14 @@ export default function PortfolioDataManagementPage() {
   const [rowDraft, setRowDraft] = useState<any>({});
   const [savingRow, setSavingRow] = useState(false);
 
+  // Expanded analysis view
+  const [expandedAnalysisId, setExpandedAnalysisId] = useState<number | null>(null);
+
   // Add Stock Modal
   const [showAddModal, setShowAddModal] = useState(false);
   const [stockSearchQuery, setStockSearchQuery] = useState('');
   const [stockSuggestions, setStockSuggestions] = useState<any[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const [fetchingPrice, setFetchingPrice] = useState(false);
   const [savingNew, setSavingNew] = useState(false);
   const [newEntry, setNewEntry] = useState({
@@ -83,17 +130,10 @@ export default function PortfolioDataManagementPage() {
     sector: '',
     presentation_date: new Date().toISOString().split('T')[0],
     presented_by: '',
-    market_cap_category: '',
     entry_price: '',
     live_price_preview: '',
-    target_price: '',
-    stop_loss: '',
-    recommendation: 'Buy',
-    holding_status: 'Active',
-    allocation_pct: '',
-    quantity: '',
+    holding_status: 'Watchlist',
     thesis_summary: '',
-    remarks: '',
     custom_fields: {} as Record<string, string>,
   });
 
@@ -101,7 +141,6 @@ export default function PortfolioDataManagementPage() {
   const [showColModal, setShowColModal] = useState(false);
   const [colListDraft, setColListDraft] = useState<CustomColumn[]>([]);
   const [newColLabel, setNewColLabel] = useState('');
-  const [newColType, setNewColType] = useState('text');
   const [savingCols, setSavingCols] = useState(false);
 
   // Excel / CSV Import Modal
@@ -153,9 +192,9 @@ export default function PortfolioDataManagementPage() {
     return () => clearTimeout(t);
   }, [searchQuery]);
 
-  // Stock Autocomplete inside Add Modal
+  // Stock Autocomplete inside Add Modal (only triggers while user is actively typing)
   useEffect(() => {
-    if (!stockSearchQuery.trim() || stockSearchQuery.length < 2) {
+    if (!showSuggestions || !stockSearchQuery.trim() || stockSearchQuery.length < 2) {
       setStockSuggestions([]);
       return;
     }
@@ -170,7 +209,7 @@ export default function PortfolioDataManagementPage() {
       }
     }, 250);
     return () => clearTimeout(t);
-  }, [stockSearchQuery]);
+  }, [stockSearchQuery, showSuggestions]);
 
   const handleFetchLivePriceForEntry = async (symOrQuery: string) => {
     if (!symOrQuery.trim()) return;
@@ -191,16 +230,17 @@ export default function PortfolioDataManagementPage() {
           live_price_preview: String(data.currentPrice),
           entry_price: prev.entry_price || String(data.currentPrice),
         }));
-        showToast(`Fetched live price for ${data.companyName || symOrQuery}: ₹${data.currentPrice}`);
+        showToast(`Live LTP for ${data.companyName || symOrQuery}: ₹${data.currentPrice}`);
       }
     } catch {
-      showToast('Could not fetch live price right now.');
+      showToast('Could not fetch live LTP right now.');
     } finally {
       setFetchingPrice(false);
     }
   };
 
   const handleSelectSuggestion = (s: any) => {
+    setShowSuggestions(false);
     setStockSuggestions([]);
     setStockSearchQuery(s.symbol);
     setNewEntry((prev) => ({
@@ -215,7 +255,7 @@ export default function PortfolioDataManagementPage() {
   const handleCreateEntry = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newEntry.symbol.trim() && !newEntry.company_name.trim()) {
-      showToast('Please enter a stock symbol or company name.');
+      showToast('Please enter a Ticker or Company Name.');
       return;
     }
     try {
@@ -234,27 +274,21 @@ export default function PortfolioDataManagementPage() {
       const data = await res.json();
       if (res.ok && data.success) {
         setShowAddModal(false);
+        setShowSuggestions(false);
         setNewEntry({
           symbol: '',
           company_name: '',
           sector: '',
           presentation_date: new Date().toISOString().split('T')[0],
           presented_by: '',
-          market_cap_category: '',
           entry_price: '',
           live_price_preview: '',
-          target_price: '',
-          stop_loss: '',
-          recommendation: 'Buy',
-          holding_status: 'Active',
-          allocation_pct: '',
-          quantity: '',
+          holding_status: 'Watchlist',
           thesis_summary: '',
-          remarks: '',
           custom_fields: {},
         });
         setStockSearchQuery('');
-        showToast(data.message || 'Stock added to portfolio with live price!');
+        showToast(data.message || 'Stock added with live LTP!');
         fetchPortfolio();
       } else {
         showToast(data.error || 'Failed to add entry.');
@@ -266,24 +300,36 @@ export default function PortfolioDataManagementPage() {
     }
   };
 
+  const handleQuickStatusChange = async (entry: PortfolioEntry, newStatus: string) => {
+    try {
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const res = await fetch(`${baseUrl}/ia/portfolio/${entry.id}/update`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-User-Auth': token || '',
+        },
+        body: JSON.stringify({ holding_status: newStatus }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setEntries((prev) => prev.map((it) => (it.id === entry.id ? { ...it, holding_status: newStatus } : it)));
+        showToast(`${entry.company_name}: Status set to "${newStatus}"`);
+      }
+    } catch {}
+  };
+
   const startEditingRow = (e: PortfolioEntry) => {
     setEditingRowId(e.id);
     setRowDraft({
       presentation_date: e.presentation_date,
-      presented_by: e.presented_by,
       company_name: e.company_name,
       symbol: e.symbol,
-      sector: e.sector,
-      market_cap_category: e.market_cap_category,
       entry_price: e.entry_price ?? '',
-      target_price: e.target_price ?? '',
-      stop_loss: e.stop_loss ?? '',
-      recommendation: e.recommendation,
-      holding_status: e.holding_status,
-      allocation_pct: e.allocation_pct ?? '',
-      quantity: e.quantity ?? '',
+      holding_status: e.holding_status || 'Watchlist',
       thesis_summary: e.thesis_summary,
-      remarks: e.remarks,
       custom_fields: { ...(e.custom_fields || {}) },
     });
   };
@@ -306,7 +352,7 @@ export default function PortfolioDataManagementPage() {
       if (res.ok && data.success) {
         setEntries((prev) => prev.map((it) => (it.id === id ? data.entry : it)));
         setEditingRowId(null);
-        showToast(`Saved manual updates for ${data.entry.company_name}`);
+        showToast(`Saved updates for ${data.entry.company_name}`);
       } else {
         showToast(data.error || 'Update failed.');
       }
@@ -334,10 +380,10 @@ export default function PortfolioDataManagementPage() {
       const data = await res.json();
       if (res.ok && data.success) {
         setEntries((prev) => prev.map((it) => (it.id === entry.id ? data.entry : it)));
-        showToast(`Live price updated for ${entry.symbol}: ₹${data.entry.live_price}`);
+        showToast(`Live LTP updated for ${entry.symbol}: ₹${data.entry.live_price}`);
       }
     } catch {
-      showToast('Failed to refresh live price.');
+      showToast('Failed to refresh live LTP.');
     } finally {
       setRefreshingRowId(null);
     }
@@ -357,11 +403,11 @@ export default function PortfolioDataManagementPage() {
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        showToast(data.message || 'Live prices refreshed across all portfolio stocks!');
+        showToast(data.message || 'Live LTP refreshed across all stocks!');
         fetchPortfolio();
       }
     } catch {
-      showToast('Error refreshing portfolio live prices.');
+      showToast('Error refreshing live LTP.');
     } finally {
       setRefreshingAll(false);
     }
@@ -428,7 +474,7 @@ export default function PortfolioDataManagementPage() {
       if (res.ok && data.success) {
         setShowImportModal(false);
         setImportFile(null);
-        showToast(data.message || `Imported ${data.created_count} rows with live prices!`);
+        showToast(data.message || `Imported ${data.created_count} rows with live LTP!`);
         fetchPortfolio();
       } else {
         showToast(data.error || 'Import failed.');
@@ -460,7 +506,19 @@ export default function PortfolioDataManagementPage() {
     } catch {}
   };
 
-  const activeCount = entries.filter((e) => e.holding_status === 'Active' || e.holding_status === 'Presented').length;
+  const selectionColors = (val: string) => {
+    const low = (val || '').toLowerCase();
+    if (low === 'yes' || low === 'selected' || low === 'active') {
+      return 'bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-700';
+    }
+    if (low === 'no' || low === 'not selected' || low === 'exited') {
+      return 'bg-rose-50 text-rose-700 border-rose-300 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-700';
+    }
+    return 'bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-700';
+  };
+
+  const selectedCount = entries.filter((e) => ['yes', 'selected', 'active'].includes((e.holding_status || '').toLowerCase())).length;
+  const watchlistCount = entries.filter((e) => (e.holding_status || '').toLowerCase() === 'watchlist').length;
 
   return (
     <div className="space-y-5 max-w-[1440px] mx-auto animate-fadeIn pb-20 text-slate-800 dark:text-slate-100">
@@ -471,135 +529,144 @@ export default function PortfolioDataManagementPage() {
         </div>
       )}
 
-      <EquityResearchTabs
-        rightSlot={
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => {
-                setColListDraft([...customColumns]);
-                setShowColModal(true);
-              }}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-slate-50 transition cursor-pointer"
-            >
-              <Columns className="w-3.5 h-3.5 text-violet-500" />
-              <span>Custom Columns</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowImportModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition cursor-pointer"
-            >
-              <UploadCloud className="w-3.5 h-3.5" />
-              <span>Import Excel / CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-slate-50 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleRefreshAllPrices}
-              disabled={refreshingAll}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 transition cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? 'animate-spin' : ''}`} />
-              <span>{refreshingAll ? 'Syncing...' : 'Sync All Live Prices'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowAddModal(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 shadow-sm transition cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Presented Stock</span>
-            </button>
-          </div>
-        }
-      />
+      <EquityResearchTabs />
 
-      {/* Header & KPIs */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Header & Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 shadow-xs">
         <div>
-          <h1 className="text-xl font-black text-[var(--text-primary)] tracking-tight flex items-center gap-2">
+          <h1 className="text-lg sm:text-xl font-black text-[var(--text-primary)] tracking-tight flex items-center gap-2">
             <Briefcase className="w-5 h-5 text-blue-500" />
-            <span>Equity Research Group — Portfolio Data Management</span>
+            <span>Portfolio Data Management — Equity Research Group</span>
           </h1>
           <p className="text-xs text-[var(--text-muted)] mt-0.5">
-            Maintain ongoing records for all stocks presented in the equity research group. Live market prices are fetched automatically; all other fields are editable manually.
+            Track stocks presented in the Equity Research Group with live LTP &amp; 100-Day Chart auto-fetched, and manual Selection &amp; Analysis.
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          <div className="px-4 py-2 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
-            <span className="text-slate-400 font-semibold">Presented Stocks: </span>
-            <strong className="text-slate-900 dark:text-white">{entries.length}</strong>
-            <span className="text-slate-400 ml-2">({activeCount} Active)</span>
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setColListDraft([...customColumns]);
+              setShowColModal(true);
+            }}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-slate-100 transition cursor-pointer"
+          >
+            <Columns className="w-3.5 h-3.5 text-violet-500" />
+            <span>Columns</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowImportModal(true)}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition cursor-pointer"
+          >
+            <UploadCloud className="w-3.5 h-3.5" />
+            <span>Import Excel (.xlsx)</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-slate-100 transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleRefreshAllPrices}
+            disabled={refreshingAll}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-sky-700 dark:text-sky-300 bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 hover:bg-sky-100 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? 'animate-spin' : ''}`} />
+            <span>{refreshingAll ? 'Syncing LTP...' : 'Sync Live LTP'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowSuggestions(false);
+              setShowAddModal(true);
+            }}
+            className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 shadow-sm transition cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Stock</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Filters + KPIs Row */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-2xl p-3.5 shadow-xs">
+        <div className="flex flex-wrap items-center gap-3 flex-1">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search by Ticker (e.g. ASAHIINDIA), Name, or Analysis..."
+              className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-amber-400"
+            />
           </div>
-          <div className="px-4 py-2 rounded-2xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
-            <span className="text-slate-400 font-semibold">Avg Return: </span>
-            <strong className={avgReturnPct >= 0 ? 'text-emerald-600' : 'text-red-600'}>
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs font-bold focus:outline-none"
+          >
+            <option value="all">All Selections</option>
+            <option value="Yes">Selected (Yes)</option>
+            <option value="No">Not Selected (No)</option>
+            <option value="Watchlist">Watchlist</option>
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs font-bold">
+          <span className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300">
+            Total: <strong className="text-slate-900 dark:text-white">{entries.length}</strong>
+          </span>
+          <span className="px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300">
+            Selected: <strong>{selectedCount}</strong>
+          </span>
+          <span className="px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300">
+            Watchlist: <strong>{watchlistCount}</strong>
+          </span>
+          <span className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-900">
+            Avg Return:{' '}
+            <strong className={avgReturnPct >= 0 ? 'text-emerald-600' : 'text-red-500'}>
               {avgReturnPct >= 0 ? `+${avgReturnPct}` : avgReturnPct}%
             </strong>
-          </div>
+          </span>
         </div>
       </div>
 
-      {/* Filters */}
-      <div className="bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-2xl p-3.5 flex flex-wrap items-center gap-3 shadow-xs">
-        <div className="relative flex-1 min-w-[240px]">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by stock ticker, company, sector, or presenter..."
-            className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs focus:outline-none focus:ring-2 focus:ring-blue-400"
-          />
-        </div>
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-900 text-xs font-bold focus:outline-none"
-        >
-          <option value="all">All Statuses</option>
-          <option value="Presented">Presented</option>
-          <option value="Active">Active</option>
-          <option value="Watchlist">Watchlist</option>
-          <option value="Exited">Exited</option>
-        </select>
-      </div>
-
-      {/* Editable Spreadsheet Table */}
+      {/* Excel-Matched Spreadsheet Table */}
       <div className="bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-3xl overflow-hidden shadow-sm">
         {loading ? (
           <div className="p-16 text-center text-xs font-bold text-slate-400 flex flex-col items-center gap-2">
-            <RefreshCw className="w-5 h-5 animate-spin text-blue-500" />
-            <span>Loading portfolio dataset...</span>
+            <RefreshCw className="w-5 h-5 animate-spin text-amber-500" />
+            <span>Loading portfolio dataset &amp; 100-day charts...</span>
           </div>
         ) : entries.length === 0 ? (
           <div className="p-16 text-center space-y-3">
             <Briefcase className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
             <h3 className="text-sm font-bold text-slate-700 dark:text-slate-200">No Stocks in Portfolio Dataset Yet</h3>
             <p className="text-xs text-slate-400 max-w-md mx-auto">
-              Add stocks presented in your equity research group manually (live prices fetch automatically), or import your existing Excel (.xlsx) / CSV sheet directly!
+              Import your sample Excel (.xlsx) sheet directly or click &quot;Add Stock&quot; — LTP &amp; 100-Day Chart will load automatically!
             </p>
             <div className="flex items-center justify-center gap-2 pt-2">
-              <button
-                onClick={() => setShowAddModal(true)}
-                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
-              >
-                + Add Stock Entry
-              </button>
               <button
                 onClick={() => setShowImportModal(true)}
                 className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
               >
-                Import Excel / CSV
+                Import Excel (.xlsx)
+              </button>
+              <button
+                onClick={() => {
+                  setShowSuggestions(false);
+                  setShowAddModal(true);
+                }}
+                className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
+              >
+                + Add Stock
               </button>
             </div>
           </div>
@@ -607,293 +674,184 @@ export default function PortfolioDataManagementPage() {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
-                <tr className="bg-slate-50 dark:bg-slate-900/60 text-slate-500 uppercase tracking-wider text-[10px] font-black border-b border-slate-200 dark:border-slate-700">
-                  <th className="px-3 py-3 whitespace-nowrap">Date Presented</th>
-                  <th className="px-3 py-3 whitespace-nowrap">Stock & Ticker</th>
-                  <th className="px-3 py-3 whitespace-nowrap">Presented By</th>
-                  <th className="px-3 py-3 whitespace-nowrap">Sector / Cap</th>
-                  <th className="px-3 py-3 text-right whitespace-nowrap">Entry Price (₹)</th>
-                  <th className="px-3 py-3 text-right whitespace-nowrap">Live Price (₹)</th>
-                  <th className="px-3 py-3 text-center whitespace-nowrap">Return %</th>
-                  <th className="px-3 py-3 text-right whitespace-nowrap">Target / SL (₹)</th>
-                  <th className="px-3 py-3 text-center whitespace-nowrap">Call & Status</th>
-                  <th className="px-3 py-3 text-right whitespace-nowrap">Alloc % / Qty</th>
-                  <th className="px-3 py-3 min-w-[200px]">Thesis & Remarks</th>
+                <tr className="bg-amber-500 text-slate-950 font-black uppercase tracking-wider text-[11px] border-b border-amber-600">
+                  <th className="px-4 py-3 whitespace-nowrap">Ticker</th>
+                  <th className="px-4 py-3 whitespace-nowrap min-w-[180px]">Name</th>
+                  <th className="px-3 py-3 text-center whitespace-nowrap">Selection</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">Price as on analysed</th>
+                  <th className="px-4 py-3 text-right whitespace-nowrap">LTP (Live)</th>
+                  <th className="px-3 py-3 text-center whitespace-nowrap">100 Day Chart</th>
+                  <th className="px-4 py-3 min-w-[320px]">Analysis</th>
                   {customColumns.map((c) => (
-                    <th key={c.key} className="px-3 py-3 whitespace-nowrap text-violet-600 dark:text-violet-400">
+                    <th key={c.key} className="px-3 py-3 whitespace-nowrap">
                       {c.label}
                     </th>
                   ))}
                   <th className="px-3 py-3 text-center whitespace-nowrap">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
-                {entries.map((e) => {
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-700/70">
+                {entries.map((e, idx) => {
                   const isEditing = editingRowId === e.id;
                   const retPos = (e.return_pct || 0) >= 0;
-                  return (
-                    <tr key={e.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors align-top">
-                      {/* Presentation Date */}
-                      <td className="px-3 py-3 whitespace-nowrap">
-                        {isEditing ? (
-                          <input
-                            type="date"
-                            value={rowDraft.presentation_date || ''}
-                            onChange={(ev) => setRowDraft((d: any) => ({ ...d, presentation_date: ev.target.value }))}
-                            className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-xs font-bold w-32"
-                          />
-                        ) : (
-                          <span className="font-semibold text-slate-600 dark:text-slate-300">{e.presentation_date}</span>
-                        )}
-                      </td>
+                  const isExpanded = expandedAnalysisId === e.id;
+                  const rowBg = idx % 2 === 1 ? 'bg-violet-50/40 dark:bg-slate-800/40' : 'bg-white dark:bg-slate-900/30';
 
-                      {/* Stock & Ticker */}
-                      <td className="px-3 py-3">
-                        <div className="font-extrabold text-slate-900 dark:text-white">{e.company_name}</div>
+                  return (
+                    <tr key={e.id} className={`${rowBg} hover:bg-amber-50/30 dark:hover:bg-slate-800/70 transition-colors align-top`}>
+                      {/* Ticker */}
+                      <td className="px-4 py-3.5 whitespace-nowrap">
                         {isEditing ? (
                           <input
                             type="text"
                             value={rowDraft.symbol || ''}
                             onChange={(ev) => setRowDraft((d: any) => ({ ...d, symbol: ev.target.value.toUpperCase() }))}
-                            className="mt-1 px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 font-mono text-[11px] w-28"
+                            className="px-2 py-1 rounded-lg border border-amber-400 bg-white dark:bg-slate-900 font-mono text-xs font-bold w-32"
                           />
                         ) : (
-                          <div className="text-[11px] font-mono font-bold text-blue-600 dark:text-blue-400">{e.symbol}</div>
-                        )}
-                      </td>
-
-                      {/* Presented By */}
-                      <td className="px-3 py-3">
-                        {isEditing ? (
-                          <input
-                            type="text"
-                            value={rowDraft.presented_by || ''}
-                            onChange={(ev) => setRowDraft((d: any) => ({ ...d, presented_by: ev.target.value }))}
-                            className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-xs w-28"
-                          />
-                        ) : (
-                          <span className="font-semibold text-slate-700 dark:text-slate-200">{e.presented_by || '—'}</span>
-                        )}
-                      </td>
-
-                      {/* Sector & Cap */}
-                      <td className="px-3 py-3">
-                        {isEditing ? (
-                          <div className="space-y-1">
-                            <input
-                              type="text"
-                              value={rowDraft.sector || ''}
-                              placeholder="Sector"
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, sector: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] w-28 block"
-                            />
-                            <input
-                              type="text"
-                              value={rowDraft.market_cap_category || ''}
-                              placeholder="Cap (e.g. Mid Cap)"
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, market_cap_category: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] w-28 block"
-                            />
-                          </div>
-                        ) : (
-                          <div>
-                            <div className="font-medium text-slate-700 dark:text-slate-300">{e.sector || 'Equities'}</div>
-                            {e.market_cap_category && (
-                              <div className="text-[10px] text-slate-400">{e.market_cap_category}</div>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Entry Price */}
-                      <td className="px-3 py-3 text-right">
-                        {isEditing ? (
-                          <input
-                            type="number"
-                            step="any"
-                            value={rowDraft.entry_price ?? ''}
-                            onChange={(ev) => setRowDraft((d: any) => ({ ...d, entry_price: ev.target.value }))}
-                            className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-xs font-bold w-24 text-right"
-                          />
-                        ) : (
-                          <span className="font-bold text-slate-800 dark:text-slate-200">
-                            {e.entry_price !== null ? `₹${e.entry_price}` : '—'}
+                          <span className="font-mono font-extrabold text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg">
+                            {formatDisplayTicker(e.symbol)}
                           </span>
                         )}
                       </td>
 
-                      {/* Live Market Price (Auto-Fetched) */}
-                      <td className="px-3 py-3 text-right">
+                      {/* Name */}
+                      <td className="px-4 py-3.5">
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            value={rowDraft.company_name || ''}
+                            onChange={(ev) => setRowDraft((d: any) => ({ ...d, company_name: ev.target.value }))}
+                            className="px-2 py-1 rounded-lg border border-amber-400 bg-white dark:bg-slate-900 text-xs font-bold w-full"
+                          />
+                        ) : (
+                          <div>
+                            <div className="font-bold text-slate-900 dark:text-white">{e.company_name}</div>
+                            {e.sector && <div className="text-[10px] text-slate-400">{e.sector}</div>}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Dropdown: Yes / No / Watchlist */}
+                      <td className="px-3 py-3.5 text-center whitespace-nowrap">
+                        <select
+                          value={isEditing ? rowDraft.holding_status : e.holding_status || 'Watchlist'}
+                          onChange={(ev) => {
+                            if (isEditing) {
+                              setRowDraft((d: any) => ({ ...d, holding_status: ev.target.value }));
+                            } else {
+                              handleQuickStatusChange(e, ev.target.value);
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-lg border text-xs font-extrabold cursor-pointer focus:outline-none ${selectionColors(
+                            isEditing ? rowDraft.holding_status : e.holding_status
+                          )}`}
+                        >
+                          <option value="Yes">Yes (Selected)</option>
+                          <option value="No">No (Not Selected)</option>
+                          <option value="Watchlist">Watchlist</option>
+                        </select>
+                      </td>
+
+                      {/* Price as on analysed */}
+                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                        {isEditing ? (
+                          <div className="space-y-1">
+                            <input
+                              type="date"
+                              value={rowDraft.presentation_date || ''}
+                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, presentation_date: ev.target.value }))}
+                              className="px-2 py-1 rounded-lg border border-amber-400 bg-white dark:bg-slate-900 text-[11px] w-32 block ml-auto"
+                            />
+                            <input
+                              type="number"
+                              step="any"
+                              placeholder="Price"
+                              value={rowDraft.entry_price ?? ''}
+                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, entry_price: ev.target.value }))}
+                              className="px-2 py-1 rounded-lg border border-amber-400 bg-white dark:bg-slate-900 text-xs font-bold w-24 text-right block ml-auto"
+                            />
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="text-[10px] text-slate-500 font-semibold">
+                              Price as on {e.presentation_date}
+                            </div>
+                            <div className="font-extrabold text-slate-900 dark:text-white text-sm">
+                              {e.entry_price !== null ? `₹${Number(e.entry_price).toLocaleString('en-IN')}` : '—'}
+                            </div>
+                          </div>
+                        )}
+                      </td>
+
+                      {/* LTP (Live) */}
+                      <td className="px-4 py-3.5 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
-                          <span className="font-black text-slate-900 dark:text-white">
-                            {e.live_price !== null ? `₹${e.live_price}` : '—'}
+                          <span className="font-black text-slate-900 dark:text-white text-sm">
+                            {e.live_price !== null
+                              ? `₹${Number(e.live_price).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                              : '—'}
                           </span>
                           <button
                             type="button"
                             onClick={() => handleRefreshSingleRowPrice(e)}
                             disabled={refreshingRowId === e.id}
-                            title="Fetch latest live price now"
+                            title="Refresh Live LTP"
                             className="p-1 text-sky-500 hover:bg-sky-50 dark:hover:bg-sky-950/50 rounded cursor-pointer"
                           >
                             <RefreshCw className={`w-3 h-3 ${refreshingRowId === e.id ? 'animate-spin' : ''}`} />
                           </button>
                         </div>
-                        {e.last_price_update && (
-                          <div className="text-[9px] text-slate-400">{e.last_price_update}</div>
-                        )}
-                      </td>
-
-                      {/* Return % */}
-                      <td className="px-3 py-3 text-center">
-                        {e.return_pct !== null ? (
-                          <span
-                            className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-lg text-[11px] font-black ${
-                              retPos
-                                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300'
-                                : 'bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400'
+                        {e.return_pct !== null && (
+                          <div
+                            className={`text-[10px] font-extrabold inline-flex items-center gap-0.5 ${
+                              retPos ? 'text-emerald-600' : 'text-red-500'
                             }`}
                           >
-                            {retPos ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                            {retPos ? <TrendingUp className="w-2.5 h-2.5" /> : <TrendingDown className="w-2.5 h-2.5" />}
                             {retPos ? `+${e.return_pct}` : e.return_pct}%
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">—</span>
+                          </div>
                         )}
                       </td>
 
-                      {/* Target & Stop Loss */}
-                      <td className="px-3 py-3 text-right">
+                      {/* 100 Day Chart */}
+                      <td className="px-3 py-2.5 text-center">
+                        <Sparkline100Day values={e.chart_100d} />
+                      </td>
+
+                      {/* Analysis */}
+                      <td className="px-4 py-3.5">
                         {isEditing ? (
-                          <div className="space-y-1">
-                            <input
-                              type="number"
-                              step="any"
-                              placeholder="Target"
-                              value={rowDraft.target_price ?? ''}
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, target_price: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] font-bold w-24 text-right block"
-                            />
-                            <input
-                              type="number"
-                              step="any"
-                              placeholder="Stop Loss"
-                              value={rowDraft.stop_loss ?? ''}
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, stop_loss: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] w-24 text-right block"
-                            />
-                          </div>
-                        ) : (
-                          <div>
-                            <div className="font-bold text-emerald-600 dark:text-emerald-400">
-                              {e.target_price !== null ? `₹${e.target_price}` : '—'}
-                            </div>
-                            {e.stop_loss !== null && (
-                              <div className="text-[10px] text-red-500">SL: ₹{e.stop_loss}</div>
-                            )}
-                            {e.upside_pct !== null && (
-                              <div className="text-[10px] text-slate-400">Upside: {e.upside_pct}%</div>
+                          <textarea
+                            rows={4}
+                            value={rowDraft.thesis_summary || ''}
+                            onChange={(ev) => setRowDraft((d: any) => ({ ...d, thesis_summary: ev.target.value }))}
+                            placeholder="Enter stock analysis..."
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-amber-400 bg-white dark:bg-slate-900 text-xs leading-relaxed"
+                          />
+                        ) : e.thesis_summary ? (
+                          <div className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-line">
+                            {isExpanded || e.thesis_summary.length <= 180
+                              ? e.thesis_summary
+                              : `${e.thesis_summary.slice(0, 180)}...`}
+                            {e.thesis_summary.length > 180 && (
+                              <button
+                                type="button"
+                                onClick={() => setExpandedAnalysisId(isExpanded ? null : e.id)}
+                                className="ml-1.5 text-[11px] font-bold text-blue-600 hover:underline cursor-pointer"
+                              >
+                                {isExpanded ? 'Show less' : 'Read full'}
+                              </button>
                             )}
                           </div>
-                        )}
-                      </td>
-
-                      {/* Call & Status */}
-                      <td className="px-3 py-3 text-center">
-                        {isEditing ? (
-                          <div className="space-y-1">
-                            <select
-                              value={rowDraft.recommendation || 'Buy'}
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, recommendation: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] font-bold w-24 block"
-                            >
-                              <option value="Buy">Buy</option>
-                              <option value="Strong Buy">Strong Buy</option>
-                              <option value="Accumulate">Accumulate</option>
-                              <option value="Hold">Hold</option>
-                              <option value="Watchlist">Watchlist</option>
-                              <option value="Sell">Sell</option>
-                            </select>
-                            <select
-                              value={rowDraft.holding_status || 'Active'}
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, holding_status: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] w-24 block"
-                            >
-                              <option value="Presented">Presented</option>
-                              <option value="Active">Active</option>
-                              <option value="Watchlist">Watchlist</option>
-                              <option value="Exited">Exited</option>
-                            </select>
-                          </div>
                         ) : (
-                          <div className="space-y-1">
-                            <span className="px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[10px] font-extrabold block">
-                              {e.recommendation}
-                            </span>
-                            <span className="text-[10px] text-slate-500 block">{e.holding_status}</span>
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Allocation % & Qty */}
-                      <td className="px-3 py-3 text-right">
-                        {isEditing ? (
-                          <div className="space-y-1">
-                            <input
-                              type="number"
-                              step="any"
-                              placeholder="Alloc %"
-                              value={rowDraft.allocation_pct ?? ''}
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, allocation_pct: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] w-20 text-right block"
-                            />
-                            <input
-                              type="number"
-                              step="any"
-                              placeholder="Qty"
-                              value={rowDraft.quantity ?? ''}
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, quantity: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] w-20 text-right block"
-                            />
-                          </div>
-                        ) : (
-                          <div>
-                            <div className="font-semibold">{e.allocation_pct !== null ? `${e.allocation_pct}%` : '—'}</div>
-                            {e.quantity !== null && <div className="text-[10px] text-slate-400">Qty: {e.quantity}</div>}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* Thesis & Remarks */}
-                      <td className="px-3 py-3">
-                        {isEditing ? (
-                          <div className="space-y-1">
-                            <input
-                              type="text"
-                              placeholder="Thesis summary..."
-                              value={rowDraft.thesis_summary || ''}
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, thesis_summary: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] w-full block"
-                            />
-                            <input
-                              type="text"
-                              placeholder="Remarks / follow-up..."
-                              value={rowDraft.remarks || ''}
-                              onChange={(ev) => setRowDraft((d: any) => ({ ...d, remarks: ev.target.value }))}
-                              className="px-2 py-1 rounded-lg border border-blue-400 bg-white dark:bg-slate-900 text-[11px] w-full block"
-                            />
-                          </div>
-                        ) : (
-                          <div className="text-[11px] space-y-0.5 max-w-[240px]">
-                            {e.thesis_summary && <div className="text-slate-700 dark:text-slate-200 line-clamp-2">{e.thesis_summary}</div>}
-                            {e.remarks && <div className="text-slate-400 italic line-clamp-1">{e.remarks}</div>}
-                            {!e.thesis_summary && !e.remarks && <span className="text-slate-400">—</span>}
-                          </div>
+                          <span className="text-slate-400 italic">No analysis added</span>
                         )}
                       </td>
 
                       {/* Custom Dynamic Columns */}
                       {customColumns.map((c) => (
-                        <td key={c.key} className="px-3 py-3">
+                        <td key={c.key} className="px-3 py-3.5">
                           {isEditing ? (
                             <input
                               type="text"
@@ -904,10 +862,10 @@ export default function PortfolioDataManagementPage() {
                                   custom_fields: { ...(d.custom_fields || {}), [c.key]: ev.target.value },
                                 }))
                               }
-                              className="px-2 py-1 rounded-lg border border-violet-400 bg-white dark:bg-slate-900 text-[11px] w-28"
+                              className="px-2 py-1 rounded-lg border border-violet-400 bg-white dark:bg-slate-900 text-xs w-28"
                             />
                           ) : (
-                            <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                            <span className="text-xs font-medium text-slate-700 dark:text-slate-200">
                               {e.custom_fields?.[c.key] || '—'}
                             </span>
                           )}
@@ -915,7 +873,7 @@ export default function PortfolioDataManagementPage() {
                       ))}
 
                       {/* Row Actions */}
-                      <td className="px-3 py-3 text-center whitespace-nowrap">
+                      <td className="px-3 py-3.5 text-center whitespace-nowrap">
                         {isEditing ? (
                           <div className="flex items-center justify-center gap-1">
                             <button
@@ -923,7 +881,7 @@ export default function PortfolioDataManagementPage() {
                               onClick={() => saveRowDraft(e.id)}
                               disabled={savingRow}
                               className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
-                              title="Save manual edits"
+                              title="Save changes"
                             >
                               <Check className="w-3.5 h-3.5" />
                             </button>
@@ -942,7 +900,7 @@ export default function PortfolioDataManagementPage() {
                               type="button"
                               onClick={() => startEditingRow(e)}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-slate-700 cursor-pointer"
-                              title="Edit manual fields inline"
+                              title="Edit row"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
@@ -950,7 +908,7 @@ export default function PortfolioDataManagementPage() {
                               type="button"
                               onClick={() => handleDeleteEntry(e)}
                               className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-slate-700 cursor-pointer"
-                              title="Delete entry"
+                              title="Delete row"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -966,17 +924,17 @@ export default function PortfolioDataManagementPage() {
         )}
       </div>
 
-      {/* Add Presented Stock Modal */}
+      {/* Add Stock Modal */}
       {showAddModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2">
-                <Briefcase className="w-5 h-5 text-blue-500" />
+                <Briefcase className="w-5 h-5 text-amber-500" />
                 <div>
                   <h3 className="text-base font-black">Add Stock Presented in Equity Research Group</h3>
                   <p className="text-[11px] text-slate-400">
-                    Enter stock symbol or company to auto-fetch live price; fill all other fields manually.
+                    Enter Ticker (e.g. NSE:ASAHIINDIA or TCS) to auto-fetch Name, Live LTP &amp; 100-Day Chart.
                   </p>
                 </div>
               </div>
@@ -986,9 +944,8 @@ export default function PortfolioDataManagementPage() {
             </div>
 
             <form onSubmit={handleCreateEntry} className="space-y-4 text-xs">
-              {/* Stock Autocomplete + Fetch Live Price */}
               <div className="relative">
-                <label className="text-[10px] font-bold uppercase text-slate-500">Stock Symbol / Company Entry *</label>
+                <label className="text-[10px] font-bold uppercase text-slate-500">Ticker *</label>
                 <div className="flex gap-2 mt-1">
                   <input
                     type="text"
@@ -997,28 +954,32 @@ export default function PortfolioDataManagementPage() {
                     onChange={(e) => {
                       const v = e.target.value;
                       setStockSearchQuery(v);
+                      setShowSuggestions(true);
                       setNewEntry((p) => ({ ...p, symbol: v.toUpperCase() }));
                     }}
-                    placeholder="Type stock name or ticker (e.g. WABAG, TCS, Solar India)..."
+                    placeholder="e.g. NSE:ASAHIINDIA, HDFCAMC, BAJFINANCE..."
                     className="flex-1 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
                   />
                   <button
                     type="button"
-                    onClick={() => handleFetchLivePriceForEntry(newEntry.symbol || newEntry.company_name)}
+                    onClick={() => {
+                      setShowSuggestions(false);
+                      handleFetchLivePriceForEntry(newEntry.symbol || newEntry.company_name);
+                    }}
                     disabled={fetchingPrice}
                     className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-bold flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-50"
                   >
                     <Zap className={`w-3.5 h-3.5 ${fetchingPrice ? 'animate-spin' : ''}`} />
-                    <span>{fetchingPrice ? 'Fetching...' : 'Fetch Live Price'}</span>
+                    <span>{fetchingPrice ? 'Fetching...' : 'Fetch LTP'}</span>
                   </button>
                 </div>
-                {stockSuggestions.length > 0 && (
+                {showSuggestions && stockSuggestions.length > 0 && (
                   <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 max-h-44 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700">
                     {stockSuggestions.map((s) => (
                       <div
                         key={s.symbol}
                         onClick={() => handleSelectSuggestion(s)}
-                        className="px-3 py-2 hover:bg-blue-50 dark:hover:bg-slate-700 cursor-pointer flex justify-between items-center"
+                        className="px-3 py-2 hover:bg-amber-50 dark:hover:bg-slate-700 cursor-pointer flex justify-between items-center"
                       >
                         <div>
                           <div className="font-extrabold">{s.symbol}</div>
@@ -1031,41 +992,34 @@ export default function PortfolioDataManagementPage() {
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Company Name</label>
+                  <label className="text-[10px] font-bold uppercase text-slate-500">Name (Auto or Manual)</label>
                   <input
                     type="text"
                     value={newEntry.company_name}
                     onChange={(e) => setNewEntry((p) => ({ ...p, company_name: e.target.value }))}
+                    placeholder="Auto-filled from Ticker"
                     className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Live Market Price (Auto ₹)</label>
-                  <input
-                    type="text"
-                    readOnly
-                    value={newEntry.live_price_preview ? `₹${newEntry.live_price_preview}` : 'Auto-fetched on save'}
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/30 font-extrabold text-sky-700 dark:text-sky-300"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Entry / Presentation Price (₹)</label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={newEntry.entry_price}
-                    onChange={(e) => setNewEntry((p) => ({ ...p, entry_price: e.target.value }))}
-                    placeholder="Auto or manual"
+                  <label className="text-[10px] font-bold uppercase text-slate-500">Selection (Dropdown)</label>
+                  <select
+                    value={newEntry.holding_status}
+                    onChange={(e) => setNewEntry((p) => ({ ...p, holding_status: e.target.value }))}
                     className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
-                  />
+                  >
+                    <option value="Yes">Yes (Selected)</option>
+                    <option value="No">No (Not Selected)</option>
+                    <option value="Watchlist">Watchlist</option>
+                  </select>
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Presentation Date</label>
+                  <label className="text-[10px] font-bold uppercase text-slate-500">Analysed Date</label>
                   <input
                     type="date"
                     value={newEntry.presentation_date}
@@ -1074,112 +1028,40 @@ export default function PortfolioDataManagementPage() {
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Presented By (Analyst)</label>
+                  <label className="text-[10px] font-bold uppercase text-slate-500">Price as on analysed (₹)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={newEntry.entry_price}
+                    onChange={(e) => setNewEntry((p) => ({ ...p, entry_price: e.target.value }))}
+                    placeholder="e.g. 945"
+                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[10px] font-bold uppercase text-slate-500">Live LTP (Auto ₹)</label>
                   <input
                     type="text"
-                    value={newEntry.presented_by}
-                    onChange={(e) => setNewEntry((p) => ({ ...p, presented_by: e.target.value }))}
-                    placeholder="Analyst name"
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                    readOnly
+                    value={newEntry.live_price_preview ? `₹${newEntry.live_price_preview}` : 'Auto-fetched on save'}
+                    className="w-full mt-1 px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-800 bg-sky-50/50 dark:bg-sky-950/30 font-extrabold text-sky-700 dark:text-sky-300"
                   />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Sector & Market Cap</label>
-                  <div className="flex gap-1.5 mt-1">
-                    <input
-                      type="text"
-                      value={newEntry.sector}
-                      onChange={(e) => setNewEntry((p) => ({ ...p, sector: e.target.value }))}
-                      placeholder="Sector"
-                      className="w-1/2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                    />
-                    <input
-                      type="text"
-                      value={newEntry.market_cap_category}
-                      onChange={(e) => setNewEntry((p) => ({ ...p, market_cap_category: e.target.value }))}
-                      placeholder="Mid Cap"
-                      className="w-1/2 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                    />
-                  </div>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Target Price (₹)</label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={newEntry.target_price}
-                    onChange={(e) => setNewEntry((p) => ({ ...p, target_price: e.target.value }))}
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Stop Loss (₹)</label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={newEntry.stop_loss}
-                    onChange={(e) => setNewEntry((p) => ({ ...p, stop_loss: e.target.value }))}
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Call / Rating</label>
-                  <select
-                    value={newEntry.recommendation}
-                    onChange={(e) => setNewEntry((p) => ({ ...p, recommendation: e.target.value }))}
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
-                  >
-                    <option value="Buy">Buy</option>
-                    <option value="Strong Buy">Strong Buy</option>
-                    <option value="Accumulate">Accumulate</option>
-                    <option value="Hold">Hold</option>
-                    <option value="Watchlist">Watchlist</option>
-                    <option value="Sell">Sell</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Status</label>
-                  <select
-                    value={newEntry.holding_status}
-                    onChange={(e) => setNewEntry((p) => ({ ...p, holding_status: e.target.value }))}
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
-                  >
-                    <option value="Presented">Presented</option>
-                    <option value="Active">Active</option>
-                    <option value="Watchlist">Watchlist</option>
-                    <option value="Exited">Exited</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Investment Thesis Summary (Manual)</label>
-                  <textarea
-                    rows={2}
-                    value={newEntry.thesis_summary}
-                    onChange={(e) => setNewEntry((p) => ({ ...p, thesis_summary: e.target.value }))}
-                    placeholder="Key catalysts, moat, valuation rationale..."
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] font-bold uppercase text-slate-500">Ongoing Tracking Remarks (Manual)</label>
-                  <textarea
-                    rows={2}
-                    value={newEntry.remarks}
-                    onChange={(e) => setNewEntry((p) => ({ ...p, remarks: e.target.value }))}
-                    placeholder="Next quarter results date, group feedback..."
-                    className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
-                  />
-                </div>
+              <div>
+                <label className="text-[10px] font-bold uppercase text-slate-500">Analysis (Manual)</label>
+                <textarea
+                  rows={4}
+                  value={newEntry.thesis_summary}
+                  onChange={(e) => setNewEntry((p) => ({ ...p, thesis_summary: e.target.value }))}
+                  placeholder="Enter research group analysis, thesis, catalysts, valuation view..."
+                  className="w-full mt-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+                />
               </div>
 
               {customColumns.length > 0 && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
                   {customColumns.map((col) => (
                     <div key={col.key}>
                       <label className="text-[10px] font-bold uppercase text-violet-500">{col.label}</label>
@@ -1210,9 +1092,9 @@ export default function PortfolioDataManagementPage() {
                 <button
                   type="submit"
                   disabled={savingNew}
-                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer disabled:opacity-50"
+                  className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold cursor-pointer disabled:opacity-50"
                 >
-                  {savingNew ? 'Fetching Live Price & Saving...' : 'Save Stock Entry'}
+                  {savingNew ? 'Fetching Live LTP & Saving...' : 'Save Stock Entry'}
                 </button>
               </div>
             </form>
@@ -1227,21 +1109,18 @@ export default function PortfolioDataManagementPage() {
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <h3 className="text-base font-black flex items-center gap-2">
                 <Columns className="w-5 h-5 text-violet-500" />
-                <span>Manage Custom Manual Columns</span>
+                <span>Manage Extra Manual Columns</span>
               </h3>
               <button onClick={() => setShowColModal(false)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <p className="text-xs text-slate-400">
-              Add any extra manual columns from your Equity Research spreadsheet (they will appear for every row and in CSV exports).
-            </p>
             <div className="flex gap-2 text-xs">
               <input
                 type="text"
                 value={newColLabel}
                 onChange={(e) => setNewColLabel(e.target.value)}
-                placeholder="New column name (e.g. Conviction, PE Ratio)..."
+                placeholder="New column name..."
                 className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
               />
               <button
@@ -1251,7 +1130,7 @@ export default function PortfolioDataManagementPage() {
                   if (!lbl) return;
                   const key = lbl.toLowerCase().replace(/[^a-z0-9]+/g, '_');
                   if (!colListDraft.some((c) => c.key === key)) {
-                    setColListDraft((prev) => [...prev, { key, label: lbl, type: newColType }]);
+                    setColListDraft((prev) => [...prev, { key, label: lbl, type: 'text' }]);
                   }
                   setNewColLabel('');
                 }}
@@ -1262,7 +1141,7 @@ export default function PortfolioDataManagementPage() {
             </div>
             <div className="space-y-2 max-h-56 overflow-y-auto">
               {colListDraft.length === 0 ? (
-                <div className="text-xs text-slate-400 italic py-4 text-center">No custom columns added yet.</div>
+                <div className="text-xs text-slate-400 italic py-4 text-center">No extra columns added yet.</div>
               ) : (
                 colListDraft.map((col, idx) => (
                   <div key={col.key} className="flex items-center justify-between px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
@@ -1324,7 +1203,7 @@ export default function PortfolioDataManagementPage() {
                   {importFile ? importFile.name : 'Click to choose your .xlsx or .csv portfolio file'}
                 </div>
                 <div className="text-[11px] text-slate-400 mt-1">
-                  Extra spreadsheet columns are automatically added as custom manual columns, and live prices are fetched for all stocks!
+                  Automatically maps Ticker (NSE:), Name, Dropdown (Yes/No/Watchlist), Price as on analysed, and Analysis, and fetches live LTP &amp; 100-Day Charts!
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
@@ -1340,7 +1219,7 @@ export default function PortfolioDataManagementPage() {
                   disabled={!importFile || importing}
                   className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50"
                 >
-                  {importing ? 'Importing & Fetching Live Prices...' : 'Import Portfolio Sheet'}
+                  {importing ? 'Importing & Fetching Live LTP...' : 'Import Portfolio Sheet'}
                 </button>
               </div>
             </form>

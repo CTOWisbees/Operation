@@ -321,50 +321,48 @@ export default function SavedReportsHubPage() {
         </div>
       )}
 
-      <EquityResearchTabs
-        rightSlot={
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleSyncAllToTracker}
-              disabled={syncingTracker}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition cursor-pointer disabled:opacity-50"
-            >
-              <TrendingUp className={`w-3.5 h-3.5 ${syncingTracker ? 'animate-pulse' : ''}`} />
-              <span>{syncingTracker ? 'Syncing...' : 'Sync Prices to Return Tracker'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowUploadModal(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 shadow-sm transition cursor-pointer"
-            >
-              <UploadCloud className="w-3.5 h-3.5" />
-              <span>Upload Past Reports</span>
-            </button>
-            <Link
-              href="/employee/equity-research-work"
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-violet-600 hover:bg-violet-500 shadow-sm transition"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>New Report</span>
-            </Link>
-          </div>
-        }
-      />
+      <EquityResearchTabs />
 
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      {/* Header & Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 shadow-xs">
         <div>
-          <h1 className="text-xl font-black text-[var(--text-primary)] tracking-tight flex items-center gap-2">
+          <h1 className="text-lg sm:text-xl font-black text-[var(--text-primary)] tracking-tight flex items-center gap-2">
             <Database className="w-5 h-5 text-amber-500" />
             <span>Saved Equity Research Reports Repository</span>
+            <span className="text-xs font-bold px-2.5 py-0.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300">
+              {reports.length} Stored
+            </span>
           </h1>
           <p className="text-xs text-[var(--text-muted)] mt-0.5">
             All generated reports are stored directly in the database and accessible to the IA department team, managers, and admins.
           </p>
         </div>
-        <div className="text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300">
-          Total Stored Reports: {reports.length}
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handleSyncAllToTracker}
+            disabled={syncingTracker}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition cursor-pointer disabled:opacity-50"
+          >
+            <TrendingUp className={`w-3.5 h-3.5 ${syncingTracker ? 'animate-pulse' : ''}`} />
+            <span>{syncingTracker ? 'Syncing...' : 'Sync Prices to Return Tracker'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowUploadModal(true)}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 shadow-sm transition cursor-pointer"
+          >
+            <UploadCloud className="w-3.5 h-3.5" />
+            <span>Upload Past Reports</span>
+          </button>
+          <Link
+            href="/employee/equity-research-work"
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-violet-600 hover:bg-violet-500 shadow-sm transition"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Report</span>
+          </Link>
         </div>
       </div>
 

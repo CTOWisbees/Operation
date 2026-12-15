@@ -129,6 +129,7 @@ export default function StockPerformanceTrackerPage() {
   });
   const [modalStockQuery, setModalStockQuery] = useState('');
   const [modalSuggestions, setModalSuggestions] = useState<any[]>([]);
+  const [showModalSuggestions, setShowModalSuggestions] = useState(false);
   const [fetchingModalStock, setFetchingModalStock] = useState(false);
   const [savingForm, setSavingForm] = useState(false);
 
@@ -267,9 +268,9 @@ export default function StockPerformanceTrackerPage() {
     }
   };
 
-  // ── Modal Autocomplete Search ──
+  // ── Modal Autocomplete Search (only when actively typing) ──
   useEffect(() => {
-    if (!modalStockQuery.trim() || modalStockQuery.length < 2) {
+    if (!showModalSuggestions || !modalStockQuery.trim() || modalStockQuery.length < 2) {
       setModalSuggestions([]);
       return;
     }
@@ -287,9 +288,10 @@ export default function StockPerformanceTrackerPage() {
       }
     }, 250);
     return () => clearTimeout(timer);
-  }, [modalStockQuery]);
+  }, [modalStockQuery, showModalSuggestions]);
 
   const selectStockForModal = async (stock: any) => {
+    setShowModalSuggestions(false);
     setModalSuggestions([]);
     setModalStockQuery(stock.symbol);
     setFormData(prev => ({
@@ -437,6 +439,8 @@ export default function StockPerformanceTrackerPage() {
 
   const handleOpenAddModal = () => {
     setEditingId(null);
+    setShowModalSuggestions(false);
+    setModalSuggestions([]);
     setModalStockQuery('');
     setFormData({
       source_report_id: '',
@@ -458,6 +462,8 @@ export default function StockPerformanceTrackerPage() {
 
   const handleOpenEditModal = (rec: Recommendation) => {
     setEditingId(rec.id);
+    setShowModalSuggestions(false);
+    setModalSuggestions([]);
     setModalStockQuery(rec.symbol);
     setFormData({
       source_report_id: rec.source_report_id ? String(rec.source_report_id) : '',
@@ -564,63 +570,74 @@ export default function StockPerformanceTrackerPage() {
       )}
 
       {/* ── Top Workspace Navigation Tabs ── */}
-      <EquityResearchTabs
-        rightSlot={
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={handleSyncFromReports}
-              disabled={syncingReports}
-              title="Pull stock prices on analysis date from saved equity research reports"
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl hover:bg-amber-100 transition cursor-pointer disabled:opacity-50"
-            >
-              <Database className={`w-3.5 h-3.5 ${syncingReports ? 'animate-pulse' : ''}`} />
-              <span>{syncingReports ? 'Syncing Reports...' : 'Pull Report Prices'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowBulkModal(true)}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 rounded-xl hover:bg-indigo-100 transition cursor-pointer"
-            >
-              <UploadCloud className="w-3.5 h-3.5" />
-              <span>Import Stocks</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl hover:bg-slate-50 transition cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowCalculator(!showCalculator)}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800/60 rounded-xl hover:bg-violet-100 transition cursor-pointer"
-            >
-              <Calculator className="w-3.5 h-3.5" />
-              <span>{showCalculator ? 'Hide Calc' : 'Calculator'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleSyncLivePrices}
-              disabled={refreshingPrices}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-600 transition disabled:opacity-50 cursor-pointer shadow-sm"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-blue-500 ${refreshingPrices ? 'animate-spin' : ''}`} />
-              <span>{refreshingPrices ? 'Syncing...' : 'Sync Live Prices'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenAddModal}
-              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 rounded-xl shadow-md shadow-emerald-500/20 transition cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Stock</span>
-            </button>
-          </div>
-        }
-      />
+      <EquityResearchTabs />
+
+      {/* ── Page Header & Action Bar ── */}
+      <div className="flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 shadow-xs">
+        <div>
+          <h1 className="text-lg sm:text-xl font-black text-[var(--text-primary)] tracking-tight flex items-center gap-2">
+            <TrendingUp className="w-5 h-5 text-emerald-500" />
+            <span>Price &amp; Return Tracker</span>
+          </h1>
+          <p className="text-xs text-[var(--text-muted)] mt-0.5">
+            Track prices on date of analysis (from generated reports or suggested stocks) vs live prices today and total returns.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handleSyncFromReports}
+            disabled={syncingReports}
+            title="Pull stock prices on analysis date from saved equity research reports"
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl hover:bg-amber-100 transition cursor-pointer disabled:opacity-50"
+          >
+            <Database className={`w-3.5 h-3.5 ${syncingReports ? 'animate-pulse' : ''}`} />
+            <span>{syncingReports ? 'Syncing Reports...' : 'Pull Report Prices'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBulkModal(true)}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 rounded-xl hover:bg-indigo-100 transition cursor-pointer"
+          >
+            <UploadCloud className="w-3.5 h-3.5" />
+            <span>Import Stocks</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl hover:bg-slate-100 transition cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCalculator(!showCalculator)}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-violet-600 dark:text-violet-400 bg-violet-50 dark:bg-violet-950/40 border border-violet-200 dark:border-violet-800/60 rounded-xl hover:bg-violet-100 transition cursor-pointer"
+          >
+            <Calculator className="w-3.5 h-3.5" />
+            <span>{showCalculator ? 'Hide Calc' : 'Calculator'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleSyncLivePrices}
+            disabled={refreshingPrices}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-600 transition disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-blue-500 ${refreshingPrices ? 'animate-spin' : ''}`} />
+            <span>{refreshingPrices ? 'Syncing...' : 'Sync Live Prices'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenAddModal}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 rounded-xl shadow-sm transition cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Stock</span>
+          </button>
+        </div>
+      </div>
 
       {/* ── Standalone Live Instant Calculator (Collapsible) ── */}
       {showCalculator && (
@@ -1432,13 +1449,14 @@ export default function StockPerformanceTrackerPage() {
                     const val = e.target.value.toUpperCase();
                     setFormData(prev => ({ ...prev, symbol: val }));
                     setModalStockQuery(val);
+                    setShowModalSuggestions(true);
                   }}
                   placeholder="e.g. TCS.NS, WABAG.NS, INFY"
                   className="w-full mt-1 px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-bold"
                 />
 
                 {/* Suggestions drop */}
-                {modalSuggestions.length > 0 && (
+                {showModalSuggestions && modalSuggestions.length > 0 && (
                   <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl z-50 max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-700">
                     {modalSuggestions.map(s => (
                       <div

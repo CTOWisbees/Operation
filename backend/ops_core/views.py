@@ -2567,16 +2567,29 @@ COMMON_TICKER_ALIASES = {
 }
 
 
+def _normalize_exchange_prefix(raw: str) -> str:
+    """Convert Google Finance / TradingView prefixes like NSE:ASAHIINDIA or BSE:TCS into ASAHIINDIA.NS / TCS.BO."""
+    s = (raw or '').strip().upper()
+    if s.startswith('NSE:'):
+        base = s[4:].strip()
+        return f"{base}.NS" if not base.endswith('.NS') else base
+    if s.startswith('BSE:'):
+        base = s[4:].strip()
+        return f"{base}.BO" if not base.endswith('.BO') else base
+    return s
+
+
 def _resolve_stock_ticker_smart(query: str) -> tuple:
     """
     Resolve a company name or symbol into (symbol, company_name, sector).
-    Checks local aliases/curated stocks first, then falls back to Yahoo Finance search.
+    Checks NSE:/BSE: prefix, local aliases/curated stocks, then falls back to Yahoo Finance search.
     """
-    clean = (query or '').strip()
+    clean = (query or '').strip().rstrip('*').strip()
     if not clean:
         return ('', '', 'Equities')
 
-    upper_clean = clean.upper()
+    prefixed = _normalize_exchange_prefix(clean)
+    upper_clean = prefixed.upper()
     bare = upper_clean.replace('.NS', '').replace('.BO', '')
 
     if upper_clean in COMMON_TICKER_ALIASES:
@@ -2594,6 +2607,10 @@ def _resolve_stock_ticker_smart(query: str) -> tuple:
         stock_bare = stock_sym.replace('.NS', '').replace('.BO', '')
         if upper_clean == stock_sym or bare == stock_bare or bare in stock_name or stock_name in bare:
             return (stock['symbol'], stock['name'], stock.get('sector', 'Equities'))
+
+    # If explicitly NSE: or BSE: prefixed, return immediately without slow search unless name is needed
+    if clean.upper().startswith('NSE:') or clean.upper().startswith('BSE:'):
+        return (prefixed, _get_company_full_name(prefixed), 'Equities')
 
     # Try live Yahoo Finance search if it looks like a company name or unknown ticker
     try:
@@ -2628,8 +2645,8 @@ def _resolve_stock_ticker_smart(query: str) -> tuple:
 
 
 def _format_ticker_symbol(query: str) -> str:
-    clean = query.strip()
-    upper_clean = clean.upper()
+    clean = (query or '').strip().rstrip('*').strip()
+    upper_clean = _normalize_exchange_prefix(clean)
     bare = upper_clean.replace('.NS', '').replace('.BO', '')
 
     # 1. Direct alias match
@@ -6557,7 +6574,100 @@ def api_equity_report_delete(request, pk):
 # PORTFOLIO DATA MANAGEMENT (EQUITY RESEARCH GROUP ONGOING TRACKER)
 # ─────────────────────────────────────────────────────────────
 
-def _serialize_portfolio_entry(e: PortfolioStockEntry) -> dict:
+def _fetch_100d_chart_series(symbol: str) -> list:
+    """Fetch last ~100 trading days closing prices for sparkline chart (cached 1h)."""
+    sym = _format_ticker_symbol(symbol)
+    if not sym:
+        return []
+    cache_key = f'ia_chart_100d_{sym}'
+    try:
+        cached = cache.get(cache_key)
+        if cached is not None:
+            return cached
+    except Exception:
+        pass
+
+    points = []
+    try:
+        req_url = f'https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?interval=1d&range=6mo'
+        req = urllib.request.Request(req_url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+            result = (data.get('chart', {}).get('result') or [{}])[0]
+            closes = (result.get('indicators', {}).get('quote') or [{}])[0].get('close') or []
+            points = [round(float(c), 2) for c in closes if c is not None][-100:]
+    except Exception:
+        points = []
+
+    try:
+        cache.set(cache_key, points, timeout=3600)
+    except Exception:
+        pass
+    return points
+
+
+def _fetch_100d_charts_parallel(symbols: list) -> dict:
+    unique_syms = list({s for s in symbols if s})
+    out = {}
+    if not unique_syms:
+        return out
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(unique_syms))) as executor:
+        fmap = {executor.submit(_fetch_100d_chart_series, s): s for s in unique_syms}
+        for f in concurrent.futures.as_completed(fmap):
+            s = fmap[f]
+            try:
+                out[s] = f.result() or []
+            except Exception:
+                out[s] = []
+    return out
+
+
+def _parse_price_as_on_analysed(raw_val: str):
+    """
+    Parse cells like 'Price as on 11th Oct 2026\\n945' or 'Price as on 13th Oct\\n519' or '945'.
+    Returns (parsed_date_or_None, parsed_price_or_None).
+    """
+    if not raw_val:
+        return (None, None)
+    text = str(raw_val).replace('*', '').strip()
+    if not text or text.upper().startswith('ERR:'):
+        return (None, None)
+
+    parsed_date = None
+    parsed_price = None
+
+    # Extract date pattern like "11th Oct 2026" or "13th Oct" or "1st Oct 2026"
+    m_date = re.search(r'(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})(?:\s+(\d{4}))?', text, re.IGNORECASE)
+    if m_date:
+        day_str, mon_str, yr_str = m_date.group(1), m_date.group(2), m_date.group(3)
+        yr = int(yr_str) if yr_str else timezone.now().year
+        for fmt in ('%d %b %Y', '%d %B %Y'):
+            try:
+                parsed_date = datetime.strptime(f"{day_str} {mon_str} {yr}", fmt).date()
+                break
+            except Exception:
+                continue
+    if not parsed_date:
+        parsed_date = _parse_date_flexible(text)
+
+    # Extract price (usually last line or last number not part of year/day)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        cleaned_num = ln.replace(',', '').replace('₹', '').strip()
+        if re.fullmatch(r'\d+(?:\.\d+)?', cleaned_num):
+            parsed_price = _safe_float(cleaned_num)
+            break
+    if parsed_price is None:
+        nums = re.findall(r'\d+(?:,\d+)*(?:\.\d+)?', text)
+        if nums:
+            cand = _safe_float(nums[-1].replace(',', ''))
+            if cand > 0:
+                parsed_price = cand
+
+    return (parsed_date, parsed_price)
+
+
+def _serialize_portfolio_entry(e: PortfolioStockEntry, chart_100d=None) -> dict:
     entry_p = float(e.entry_price) if e.entry_price is not None else None
     live_p = float(e.live_price) if e.live_price is not None else entry_p
     target_p = float(e.target_price) if e.target_price is not None else None
@@ -6595,6 +6705,7 @@ def _serialize_portfolio_entry(e: PortfolioStockEntry) -> dict:
         'custom_fields': e.custom_fields or {},
         'return_pct': return_pct,
         'upside_pct': upside_pct,
+        'chart_100d': chart_100d if chart_100d is not None else [],
         'created_by_name': e.created_by.name if e.created_by else 'WisBees Research',
         'updated_at': e.updated_at.isoformat(),
     }
@@ -6622,7 +6733,9 @@ def api_portfolio_list(request):
     if status_filter and status_filter != 'all':
         qs = qs.filter(holding_status__iexact=status_filter)
 
-    entries = [_serialize_portfolio_entry(e) for e in qs]
+    entry_qs = list(qs)
+    chart_map = _fetch_100d_charts_parallel([e.symbol for e in entry_qs]) if request.GET.get('include_charts', '1') == '1' else {}
+    entries = [_serialize_portfolio_entry(e, chart_100d=chart_map.get(e.symbol, [])) for e in entry_qs]
     cfg = PortfolioColumnConfig.objects.filter(department='IA - Research').first()
     custom_columns = cfg.custom_columns if cfg and isinstance(cfg.custom_columns, list) else []
 
@@ -6695,8 +6808,8 @@ def api_portfolio_create(request):
 
     return JsonResponse({
         'success': True,
-        'message': f"Added {company_name} ({symbol}) with live price ₹{entry.live_price or 'N/A'}!",
-        'entry': _serialize_portfolio_entry(entry),
+        'message': f"Added {company_name} ({symbol}) with live LTP ₹{entry.live_price or 'N/A'}!",
+        'entry': _serialize_portfolio_entry(entry, chart_100d=_fetch_100d_chart_series(symbol)),
     })
 
 
@@ -6762,7 +6875,7 @@ def api_portfolio_update(request, pk):
     return JsonResponse({
         'success': True,
         'message': f"Updated {entry.company_name} ({entry.symbol})",
-        'entry': _serialize_portfolio_entry(entry),
+        'entry': _serialize_portfolio_entry(entry, chart_100d=_fetch_100d_chart_series(entry.symbol)),
     })
 
 
@@ -6874,37 +6987,40 @@ def api_portfolio_import(request):
         return JsonResponse({'error': 'No rows found in uploaded file.'}, status=400)
 
     STANDARD_MAP = {
-        'presentation_date': {'presentation date', 'date', 'presented on', 'date of presentation', 'analysis date'},
+        'presentation_date': {'presentation date', 'date', 'presented on', 'date of presentation', 'analysis date', 'analysed date'},
         'presented_by': {'presented by', 'presenter', 'analyst', 'owner', 'name of analyst'},
         'symbol': {'symbol', 'ticker', 'stock symbol', 'nse ticker', 'nse code'},
         'company_name': {'company', 'companies', 'company name', 'stock', 'stock name', 'scrip', 'name'},
         'sector': {'sector', 'industry', 'industry sector'},
         'market_cap_category': {'market cap', 'cap', 'market cap category', 'mcap'},
+        'price_as_on_analysed': {'price as on analysed', 'price as on analyzed', 'price as on analysis'},
         'entry_price': {'entry price', 'price', 'price at presentation', 'prices when picked', 'cmp at entry', 'buy price', 'recommended price'},
         'target_price': {'target', 'target price', 'tp'},
         'stop_loss': {'stop loss', 'sl'},
         'recommendation': {'recommendation', 'call', 'rating', 'view', 'action'},
-        'holding_status': {'status', 'holding status', 'stage'},
+        'holding_status': {'status', 'holding status', 'stage', 'dropdown', 'selection'},
         'allocation_pct': {'allocation', 'allocation %', 'weight', 'weight %'},
         'quantity': {'qty', 'quantity', 'shares'},
-        'thesis_summary': {'thesis', 'thesis summary', 'rationale', 'investment thesis', 'catalysts'},
+        'thesis_summary': {'thesis', 'thesis summary', 'rationale', 'investment thesis', 'catalysts', 'analysis'},
         'remarks': {'remarks', 'notes', 'comments', 'update'},
     }
 
     header_to_field = {}
     extra_columns = []
     for h in headers:
-        hl = str(h).strip().lower()
+        hl = re.sub(r'\s+', ' ', str(h).strip().lower())
         mapped_field = None
         for field_name, aliases in STANDARD_MAP.items():
             if hl in aliases:
                 mapped_field = field_name
                 break
+        if not mapped_field and 'dropdown' in hl:
+            mapped_field = 'holding_status'
         if mapped_field:
             header_to_field[h] = mapped_field
         else:
-            # Skip live price / return columns if present since system computes live price
-            if hl in {'live price', 'current price', 'prices today', 'cmp', 'return %', 'increase/decrease'}:
+            # Skip live price / chart / return columns if present since system computes them live
+            if hl in {'live price', 'current price', 'prices today', 'cmp', 'ltp', '100 day chart', 'day chart', 'return %', 'increase/decrease'}:
                 continue
             col_key = re.sub(r'[^a-z0-9_]+', '_', hl).strip('_') or f'col_{len(extra_columns)+1}'
             header_to_field[h] = f'custom:{col_key}'
@@ -6931,27 +7047,36 @@ def api_portfolio_import(request):
             target = header_to_field.get(h)
             if not target:
                 continue
+            clean_val = str(val or '').strip()
+            if clean_val.upper().startswith('ERR:'):
+                continue
             if target.startswith('custom:'):
-                custom_vals[target.split(':', 1)[1]] = val
+                custom_vals[target.split(':', 1)[1]] = clean_val
             else:
-                mapped_vals[target] = val
+                mapped_vals[target] = clean_val
 
-        sym_or_comp = mapped_vals.get('symbol') or mapped_vals.get('company_name') or ''
-        if not sym_or_comp:
+        sym_or_comp = (mapped_vals.get('symbol') or mapped_vals.get('company_name') or '').rstrip('*').strip()
+        if not sym_or_comp or sym_or_comp.upper().startswith('ERR:'):
             continue
         sym, res_co, res_sec = _resolve_stock_ticker_smart(sym_or_comp)
+
+        parsed_dt, parsed_p = _parse_price_as_on_analysed(mapped_vals.get('price_as_on_analysed', ''))
+        pres_date = parsed_dt or _parse_date_flexible(mapped_vals.get('presentation_date'), default=timezone.now().date())
+        entry_p_val = parsed_p or _safe_float(str(mapped_vals.get('entry_price') or '').replace(',', '').replace('₹', '').replace('*', '')) or None
+        raw_comp_name = (mapped_vals.get('company_name') or '').rstrip('*').strip()
+
         parsed_entries.append({
             'symbol': sym,
-            'company_name': mapped_vals.get('company_name') or res_co or sym,
+            'company_name': raw_comp_name or res_co or sym,
             'sector': mapped_vals.get('sector') or res_sec or 'Equities',
-            'presentation_date': _parse_date_flexible(mapped_vals.get('presentation_date'), default=timezone.now().date()),
+            'presentation_date': pres_date,
             'presented_by': mapped_vals.get('presented_by') or user.name or '',
             'market_cap_category': mapped_vals.get('market_cap_category') or '',
-            'entry_price': _safe_float(str(mapped_vals.get('entry_price') or '').replace(',', '').replace('₹', '')) or None,
-            'target_price': _safe_float(str(mapped_vals.get('target_price') or '').replace(',', '').replace('₹', '')) or None,
-            'stop_loss': _safe_float(str(mapped_vals.get('stop_loss') or '').replace(',', '').replace('₹', '')) or None,
+            'entry_price': entry_p_val,
+            'target_price': _safe_float(str(mapped_vals.get('target_price') or '').replace(',', '').replace('₹', '').replace('*', '')) or None,
+            'stop_loss': _safe_float(str(mapped_vals.get('stop_loss') or '').replace(',', '').replace('₹', '').replace('*', '')) or None,
             'recommendation': mapped_vals.get('recommendation') or 'Buy',
-            'holding_status': mapped_vals.get('holding_status') or 'Active',
+            'holding_status': mapped_vals.get('holding_status') or 'Watchlist',
             'allocation_pct': _safe_float(str(mapped_vals.get('allocation_pct') or '').replace('%', '')) or None,
             'quantity': _safe_float(str(mapped_vals.get('quantity') or '').replace(',', '')) or None,
             'thesis_summary': mapped_vals.get('thesis_summary') or '',
