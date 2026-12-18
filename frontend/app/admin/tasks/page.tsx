@@ -24,9 +24,11 @@ import {
   ThumbsUp,
   ThumbsDown,
   Star,
-  Check
+  Check,
+  UploadCloud,
+  Download
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, getOpsBaseUrl } from '@/lib/api';
 import { StatusBadge, PriorityBadge } from '@/components/Badges';
 
 const DEPARTMENTS = [
@@ -137,6 +139,77 @@ export default function AdminTasksPage() {
   useEffect(() => {
     fetchTasksAndEmployees();
   }, []);
+
+  // Excel Import / Export State & Handlers
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importingTasks, setImportingTasks] = useState(false);
+  const importFileRef = React.useRef<HTMLInputElement>(null);
+
+  const handleExportTasksExcel = async (isTemplate = false) => {
+    try {
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const params = new URLSearchParams();
+      if (isTemplate) {
+        params.set('template', '1');
+      } else {
+        if (filterDept) params.set('department', filterDept);
+        if (filterAssignee) params.set('assigned_to', filterAssignee);
+        if (filterPriority) params.set('priority', filterPriority);
+      }
+      const res = await fetch(`${baseUrl}/admin/tasks/export?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+      });
+      if (!res.ok) {
+        setAlertMsg({ type: 'error', text: 'Failed to export tasks Excel file.' });
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = isTemplate
+        ? 'Operations_Tasks_Template.xlsx'
+        : `Operations_Tasks_${new Date().toISOString().split('T')[0]}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    } catch {
+      setAlertMsg({ type: 'error', text: 'Error downloading Excel file.' });
+    }
+  };
+
+  const handleImportTasksExcel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!importFile) return;
+    try {
+      setImportingTasks(true);
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const fd = new FormData();
+      fd.append('file', importFile);
+      const res = await fetch(`${baseUrl}/admin/tasks/import`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setShowImportModal(false);
+        setImportFile(null);
+        setAlertMsg({ type: 'success', text: data.message || `Imported ${data.created_count} task(s)!` });
+        fetchTasksAndEmployees();
+      } else {
+        setAlertMsg({ type: 'error', text: data.error || 'Import failed.' });
+      }
+    } catch {
+      setAlertMsg({ type: 'error', text: 'Error importing tasks Excel.' });
+    } finally {
+      setImportingTasks(false);
+    }
+  };
 
   const openCreateModal = async () => {
     let currentEmps = employees;
@@ -439,6 +512,24 @@ export default function AdminTasksPage() {
               <span className="hidden sm:inline">List</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowImportModal(true)}
+            className="px-3.5 py-2.5 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 rounded-2xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <UploadCloud className="w-4 h-4" />
+            <span>Import Excel</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleExportTasksExcel(false)}
+            className="px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 rounded-2xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Download className="w-4 h-4" />
+            <span>Export Excel</span>
+          </button>
 
           <button
             onClick={openCreateModal}
@@ -1474,6 +1565,83 @@ export default function AdminTasksPage() {
                 >
                   {reviewing && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
                   <span>Confirm Rejection (-{penaltyPoints} Pts)</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* ── Import Tasks Excel Modal ── */}
+      {showImportModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs z-[10000] flex items-center justify-center p-4">
+          <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[var(--card-border)] pb-3">
+              <div className="flex items-center gap-2">
+                <UploadCloud className="w-5 h-5 text-indigo-500" />
+                <div>
+                  <h3 className="text-base font-black text-[var(--text-primary)]">Import Tasks from Excel (.xlsx / .csv)</h3>
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Bulk-create and assign tasks to team members from a spreadsheet.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowImportModal(false)}
+                className="p-1 hover:bg-[var(--hover-bg)] rounded-xl cursor-pointer text-[var(--text-muted)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleImportTasksExcel} className="space-y-4 text-xs">
+              <div className="flex items-center justify-between p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
+                <span className="font-bold text-emerald-800 dark:text-emerald-300">
+                  Need the exact column format?
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleExportTasksExcel(true)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Sample Excel (.xlsx)</span>
+                </button>
+              </div>
+
+              <div
+                onClick={() => importFileRef.current?.click()}
+                className="border-2 border-dashed border-indigo-300 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/20 rounded-2xl p-8 text-center cursor-pointer hover:border-indigo-500 transition"
+              >
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept=".xlsx,.csv"
+                  onChange={(e) => setImportFile(e.target.files?.[0] || null)}
+                  className="hidden"
+                />
+                <UploadCloud className="w-8 h-8 text-indigo-500 mx-auto mb-2" />
+                <div className="font-extrabold text-[var(--text-primary)]">
+                  {importFile ? importFile.name : 'Click to select .xlsx or .csv tasks file'}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)] mt-1">
+                  Columns: Title, Description, Department, Assignee Email or Name, Priority, Status, Deadline, Estimated Hours
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--card-border)]">
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(false)}
+                  className="px-4 py-2 border border-[var(--card-border)] rounded-xl font-bold text-[var(--text-secondary)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!importFile || importingTasks}
+                  className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {importingTasks ? 'Importing Tasks...' : 'Import & Assign Tasks'}
                 </button>
               </div>
             </form>

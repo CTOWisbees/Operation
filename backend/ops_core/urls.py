@@ -26,6 +26,8 @@ urlpatterns = [
     path('admin/employees/<int:pk>/toggle-admin', views.api_admin_toggle_admin_role, name='api_admin_toggle_admin_role'),
     path('admin/roles', views.api_admin_roles, name='api_admin_roles'),
     path('admin/tasks', views.api_admin_tasks, name='api_admin_tasks'),
+    path('admin/tasks/export', views.api_admin_tasks_export, name='api_admin_tasks_export'),
+    path('admin/tasks/import', views.api_admin_tasks_import, name='api_admin_tasks_import'),
     path('admin/tasks/<int:pk>', views.api_admin_task_detail, name='api_admin_task_detail'),
 
     # Assigned Tasks (Superadmin, Manager, Employee)

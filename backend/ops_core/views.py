@@ -1497,6 +1497,227 @@ def api_admin_tasks(request):
 
 
 @csrf_exempt
+@require_GET
+def api_admin_tasks_export(request):
+    """Exports all WorkTask details to Excel (.xlsx) or CSV, or downloads a sample import template (?template=1)."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+
+    is_admin = bool(user.role == 'admin' or user.is_superadmin)
+    managed_depts = list(user.managed_departments or [])
+    if user.managed_department and user.managed_department not in managed_depts:
+        managed_depts.append(user.managed_department)
+    is_mgr = bool(user.is_manager or len(managed_depts) > 0)
+    if not (is_admin or is_mgr):
+        return JsonResponse({'error': 'Admin or Manager privileges required'}, status=403)
+
+    if request.GET.get('template') == '1':
+        tpl_rows = [
+            ['Title', 'Description', 'Department', 'Assignee Email or Name', 'Priority', 'Status', 'Deadline', 'Estimated Hours', 'Tags'],
+            ['Prepare Q4 Operations Review', 'Compile department KPI summary and blockers.', 'Operations', 'admin@operations.wisbees.com', 'High', 'Todo', '2026-12-30', 4, 'quarterly, review'],
+            ['Update IA Research Tracker', 'Sync latest stock prices and notes.', 'IA - Research', 'rahuldhakane365@gmail.com', 'Medium', 'In Progress', '2026-12-28', 2.5, 'ia, research'],
+        ]
+        xlsx_bytes = _build_xlsx_bytes('Tasks Template', tpl_rows, header_row_idx=0, header_fill_hex='059669')
+        resp = HttpResponse(xlsx_bytes, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        resp['Content-Disposition'] = 'attachment; filename="Operations_Tasks_Template.xlsx"'
+        return resp
+
+    tasks = WorkTask.objects.all().select_related('assigned_to', 'created_by', 'delay_reviewed_by').order_by('-created_at')
+    if not is_admin:
+        tasks = tasks.filter(
+            Q(department__in=managed_depts) |
+            Q(assigned_to__department__in=managed_depts) |
+            Q(created_by=user) |
+            Q(assigned_to=user)
+        )
+
+    status_filter = request.GET.get('status')
+    assignee_filter = request.GET.get('assigned_to')
+    dept_filter = request.GET.get('department')
+    priority_filter = request.GET.get('priority')
+
+    if status_filter:
+        tasks = tasks.filter(status=status_filter)
+    if assignee_filter:
+        tasks = tasks.filter(assigned_to_id=assignee_filter)
+    if dept_filter:
+        tasks = tasks.filter(Q(department=dept_filter) | Q(assigned_to__department=dept_filter))
+    if priority_filter:
+        tasks = tasks.filter(priority=priority_filter)
+
+    headers = [
+        'Task ID', 'Title', 'Description', 'Department', 'Assigned To', 'Assignee Email',
+        'Created By', 'Priority', 'Status', 'Deadline', 'Extended Deadline', 'Overdue',
+        'Estimated Hours', 'Delay Reason', 'Delay Status', 'Points Awarded', 'Points Deducted',
+        'Submission Notes', 'Submission Link', 'Tags', 'Created At', 'Completed At'
+    ]
+    rows_matrix = [headers]
+    for t in tasks:
+        ser = serialize_task(t)
+        rows_matrix.append([
+            ser['id'],
+            ser['title'],
+            ser['description'],
+            ser['department'],
+            ser['assigned_to']['name'] if ser['assigned_to'] else '',
+            ser['assigned_to']['email'] if ser['assigned_to'] else '',
+            ser['created_by']['name'] if ser['created_by'] else '',
+            ser['priority'],
+            ser['status'],
+            ser['deadline'],
+            ser['extended_deadline'],
+            'Yes' if ser['is_overdue'] else 'No',
+            ser['estimated_hours'],
+            ser['delay_reason'],
+            ser['delay_status'],
+            ser['points_awarded'],
+            ser['points_deducted'],
+            ser['submission_notes'],
+            ser['submission_link'],
+            ', '.join(ser['tags']),
+            ser['created_at'],
+            ser['completed_at'] or '',
+        ])
+
+    today_str = timezone.now().strftime('%Y%m%d')
+    if request.GET.get('format') == 'csv':
+        resp = HttpResponse(content_type='text/csv')
+        resp['Content-Disposition'] = f'attachment; filename="Operations_Tasks_{today_str}.csv"'
+        writer = csv.writer(resp)
+        for r in rows_matrix:
+            writer.writerow(r)
+        return resp
+
+    xlsx_bytes = _build_xlsx_bytes('Work & Tasks', rows_matrix, header_row_idx=0, header_fill_hex='059669')
+    resp = HttpResponse(xlsx_bytes, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    resp['Content-Disposition'] = f'attachment; filename="Operations_Tasks_{today_str}.xlsx"'
+    return resp
+
+
+@csrf_exempt
+@require_POST
+def api_admin_tasks_import(request):
+    """Imports tasks in bulk from Excel (.xlsx) or CSV into WorkTask."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+
+    is_admin = bool(user.role == 'admin' or user.is_superadmin)
+    managed_depts = list(user.managed_departments or [])
+    if user.managed_department and user.managed_department not in managed_depts:
+        managed_depts.append(user.managed_department)
+    is_mgr = bool(user.is_manager or len(managed_depts) > 0)
+    if not (is_admin or is_mgr):
+        return JsonResponse({'error': 'Admin or Manager privileges required'}, status=403)
+
+    if request.FILES.get('file'):
+        f = request.FILES['file']
+        _, rows_input = _parse_uploaded_spreadsheet(f.read(), f.name)
+    else:
+        body = parse_request_json(request)
+        rows_input = body.get('rows') or []
+
+    if not rows_input:
+        return JsonResponse({'error': 'No task rows found in uploaded file.'}, status=400)
+
+    def _pick(row_dict, candidates):
+        lower_map = {str(k).strip().lower(): v for k, v in row_dict.items()}
+        for cand in candidates:
+            if cand in lower_map and str(lower_map[cand]).strip() != '':
+                return str(lower_map[cand]).strip()
+        for k, v in lower_map.items():
+            if any(cand in k for cand in candidates) and str(v).strip() != '':
+                return str(v).strip()
+        return ''
+
+    all_users = list(OperationUser.objects.filter(is_active=True))
+    email_map = {u.email.lower(): u for u in all_users if u.email}
+    name_map = {(u.name or u.full_name or '').strip().lower(): u for u in all_users if (u.name or u.full_name)}
+
+    valid_priorities = {'Low', 'Medium', 'High', 'Urgent'}
+    valid_statuses = {'Todo', 'In Progress', 'Under Review', 'Completed'}
+
+    created_count = 0
+    skipped = []
+
+    for idx, raw in enumerate(rows_input, start=1):
+        if not isinstance(raw, dict):
+            continue
+        title = _pick(raw, ['title', 'task title', 'task', 'deliverable'])
+        if not title:
+            continue
+
+        assignee_email = _pick(raw, ['assignee email', 'email'])
+        assignee_name = _pick(raw, ['assigned to', 'assignee', 'assignee email or name', 'employee', 'member'])
+
+        assignee = None
+        if assignee_email and assignee_email.lower() in email_map:
+            assignee = email_map[assignee_email.lower()]
+        elif assignee_name:
+            key_low = assignee_name.lower()
+            assignee = email_map.get(key_low) or name_map.get(key_low)
+            if not assignee:
+                assignee = next((u for u in all_users if key_low in (u.name or '').lower()), None)
+
+        if not assignee:
+            skipped.append(f"Row {idx} ('{title}'): Assignee '{assignee_email or assignee_name or 'empty'}' not found")
+            continue
+
+        dept = _pick(raw, ['department', 'dept']) or assignee.department or 'Operations'
+        if not is_admin and managed_depts and dept not in managed_depts:
+            dept = managed_depts[0]
+
+        prio = _pick(raw, ['priority']) or 'Medium'
+        prio = prio.title() if prio.title() in valid_priorities else 'Medium'
+
+        stat = _pick(raw, ['status']) or 'Todo'
+        stat = stat if stat in valid_statuses else 'Todo'
+
+        deadline = _parse_date_flexible(_pick(raw, ['deadline', 'due date', 'date']))
+        est_hours = _safe_float(_pick(raw, ['estimated hours', 'hours', 'est hours']))
+        desc = _pick(raw, ['description', 'details', 'notes'])
+        tags = _pick(raw, ['tags', 'labels'])
+        att_url = _pick(raw, ['attachment url', 'attachment', 'link'])
+
+        task = WorkTask.objects.create(
+            title=title,
+            description=desc,
+            assigned_to=assignee,
+            created_by=user,
+            department=dept,
+            assigned_mode='single',
+            priority=prio,
+            status=stat,
+            deadline=deadline,
+            estimated_hours=est_hours,
+            tags=tags,
+            attachment_url=att_url,
+        )
+        create_inapp_notification(
+            recipient=assignee,
+            sender=user,
+            title=f"📋 New Task Assigned: {title}",
+            message=f"{user.name} assigned you '{title}' in {dept}. Deadline: {deadline or 'Flexible'}.",
+            notification_type='task_assigned',
+            task_id=task.id,
+        )
+        created_count += 1
+
+    invalidate_ops_cache()
+    if created_count > 0:
+        ActivityLog.objects.create(user=user, action=f"Imported {created_count} tasks via Excel/CSV")
+
+    return JsonResponse({
+        'success': True,
+        'created_count': created_count,
+        'skipped_count': len(skipped),
+        'skipped': skipped[:10],
+        'message': f"Imported {created_count} task(s) successfully!" + (f" ({len(skipped)} skipped)" if skipped else ""),
+    })
+
+
+@csrf_exempt
 @require_http_methods(['GET', 'PUT', 'DELETE'])
 def api_admin_task_detail(request, pk):
     admin_user = get_current_user(request)
