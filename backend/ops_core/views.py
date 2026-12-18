@@ -6137,29 +6137,182 @@ def api_stock_recommendations_bulk_import(request):
     })
 
 
+def _build_xlsx_bytes(sheet_name: str, rows_matrix: list, header_row_idx: int = 0, header_fill_hex: str = "0E5A77") -> bytes:
+    """
+    Pure-Python .xlsx Excel generator using zipfile + standard XML.
+    Supports styled header row, numeric cells, and inline strings with zero external dependencies.
+    """
+    from xml.sax.saxutils import escape as xml_escape
+
+    def _col_letter(idx: int) -> str:
+        res = ''
+        n = idx + 1
+        while n > 0:
+            n, rem = divmod(n - 1, 26)
+            res = chr(65 + rem) + res
+        return res
+
+    def _clean_text(val) -> str:
+        s = str(val if val is not None else '')
+        return re.sub(r'[\x00-\x08\x0B\x0C\x0E-\x1F]', '', s)
+
+    safe_sheet_name = re.sub(r'[\[\]\*\?/\\:]', '', sheet_name or 'Sheet1')[:31] or 'Sheet1'
+
+    # Calculate column widths
+    max_cols = max((len(r) for r in rows_matrix), default=1)
+    col_widths = [14.0] * max_cols
+    for r in rows_matrix:
+        for c_i, val in enumerate(r):
+            txt = _clean_text(val)
+            first_line = txt.splitlines()[0] if txt else ''
+            col_widths[c_i] = min(48.0, max(col_widths[c_i], len(first_line) + 4.0))
+
+    cols_xml = ''.join(
+        f'<col min="{i+1}" max="{i+1}" width="{w:.1f}" customWidth="1"/>'
+        for i, w in enumerate(col_widths)
+    )
+
+    sheet_rows_xml = []
+    for r_idx, row in enumerate(rows_matrix):
+        row_num = r_idx + 1
+        cells_xml = []
+        is_header = (header_row_idx is not None and r_idx == header_row_idx)
+        for c_idx, val in enumerate(row):
+            ref = f"{_col_letter(c_idx)}{row_num}"
+            style_attr = ' s="1"' if is_header else ''
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and not is_header:
+                cells_xml.append(f'<c r="{ref}" t="n"{style_attr}><v>{val}</v></c>')
+            else:
+                txt = xml_escape(_clean_text(val))
+                cells_xml.append(f'<c r="{ref}" t="inlineStr"{style_attr}><is><t xml:space="preserve">{txt}</t></is></c>')
+        sheet_rows_xml.append(f'<row r="{row_num}">{"".join(cells_xml)}</row>')
+
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<cols>{cols_xml}</cols>'
+        f'<sheetData>{"".join(sheet_rows_xml)}</sheetData>'
+        '</worksheet>'
+    )
+
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="2">'
+        '<font><sz val="11"/><name val="Calibri"/></font>'
+        '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+        '</fonts>'
+        '<fills count="3">'
+        '<fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill>'
+        f'<fill><patternFill patternType="solid"><fgColor rgb="FF{header_fill_hex}"/></patternFill></fill>'
+        '</fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="2">'
+        '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+        '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+        '</cellXfs>'
+        '</styleSheet>'
+    )
+
+    content_types_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        '</Types>'
+    )
+
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets><sheet name="{xml_escape(safe_sheet_name)}" sheetId="1" r:id="rId1"/></sheets>'
+        '</workbook>'
+    )
+
+    workbook_rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '</Relationships>'
+    )
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr('[Content_Types].xml', content_types_xml)
+        zf.writestr('_rels/.rels', rels_xml)
+        zf.writestr('xl/workbook.xml', workbook_xml)
+        zf.writestr('xl/_rels/workbook.xml.rels', workbook_rels_xml)
+        zf.writestr('xl/styles.xml', styles_xml)
+        zf.writestr('xl/worksheets/sheet1.xml', sheet_xml)
+    return buf.getvalue()
+
+
 @csrf_exempt
 @require_GET
 def api_stock_recommendations_export(request):
-    """Exports Price & Return Tracker table as CSV matching the reference spreadsheet columns."""
+    """Exports Price & Return Tracker table as Excel (.xlsx) or CSV (plus optional ?template=1 sample Excel)."""
     user = get_current_user(request)
     if not user:
         return JsonResponse({'error': 'Unauthorized'}, status=401)
     if not _user_has_ia_access(user):
         return JsonResponse({'error': 'Forbidden'}, status=403)
 
+    if request.GET.get('template') == '1':
+        tpl_rows = [
+            ['Companies', 'Ticker', 'Date Picked', 'Prices when picked', 'Target Price', 'Notes'],
+            ['Bank of Baroda', 'BANKBARODA.NS', '2026-09-30', 259.0, 310.0, 'Sample stock entry'],
+            ['Colgate-Palmolive', 'COLPAL.NS', '2026-09-30', 2243.0, 2600.0, 'Sample stock entry'],
+        ]
+        xlsx_bytes = _build_xlsx_bytes('Return Tracker Template', tpl_rows, header_row_idx=0, header_fill_hex='0E5A77')
+        resp = HttpResponse(xlsx_bytes, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        resp['Content-Disposition'] = 'attachment; filename="Stock_Tracker_Import_Template.xlsx"'
+        return resp
+
     as_of_date = _parse_date_flexible(request.GET.get('as_of_date'))
     qs = StockRecommendation.objects.all().order_by('-recommendation_date', '-created_at').select_related('created_by', 'source_report')
     items = [_compute_rec_metrics(r, as_of_date) for r in qs]
-
-    response = HttpResponse(content_type='text/csv')
     eval_str = (as_of_date or timezone.now().date()).strftime('%Y-%m-%d')
-    response['Content-Disposition'] = f'attachment; filename="Stock_Price_Return_Tracker_{eval_str}.csv"'
+    avg_ret = round(sum(i['return_pct'] for i in items) / len(items), 2) if items else 0.0
 
-    writer = csv.writer(response)
-    writer.writerow([f'As On Date: {eval_str}'])
-    writer.writerow(['Companies', 'Ticker', 'Date Picked', 'Prices when picked', 'Prices today', 'Increase/Decrease (%)', 'Target Price', 'Status'])
+    if request.GET.get('format') == 'csv':
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = f'attachment; filename="Stock_Price_Return_Tracker_{eval_str}.csv"'
+        writer = csv.writer(response)
+        writer.writerow(['Companies', 'Ticker', 'Date Picked', 'Prices when picked', 'Prices today', 'Increase/Decrease (%)', 'Target Price', 'Status'])
+        for it in items:
+            writer.writerow([
+                it['company_name'],
+                it['symbol'],
+                it['recommendation_date'],
+                it['recommended_price'],
+                it['current_price'],
+                f"{it['return_pct']}%",
+                it['target_price'],
+                it['status'],
+            ])
+        writer.writerow([])
+        writer.writerow(['Average returns', '', '', '', '', f'{avg_ret}%', '', ''])
+        return response
+
+    rows_matrix = [
+        ['Companies', 'Ticker', 'Date Picked', 'Prices when picked', 'Prices today', 'Increase/Decrease (%)', 'Target Price', 'Status', 'As On Date'],
+    ]
     for it in items:
-        writer.writerow([
+        rows_matrix.append([
             it['company_name'],
             it['symbol'],
             it['recommendation_date'],
@@ -6168,10 +6321,14 @@ def api_stock_recommendations_export(request):
             f"{it['return_pct']}%",
             it['target_price'],
             it['status'],
+            eval_str,
         ])
-    avg_ret = round(sum(i['return_pct'] for i in items) / len(items), 2) if items else 0.0
-    writer.writerow([])
-    writer.writerow(['Average returns', '', '', '', '', f'{avg_ret}%', '', ''])
+    rows_matrix.append(['', '', '', '', '', '', '', '', ''])
+    rows_matrix.append(['Average returns', '', '', '', '', f'{avg_ret}%', '', '', ''])
+
+    xlsx_bytes = _build_xlsx_bytes('Price & Return Tracker', rows_matrix, header_row_idx=0, header_fill_hex='0E5A77')
+    response = HttpResponse(xlsx_bytes, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename="Stock_Price_Return_Tracker_{eval_str}.xlsx"'
     return response
 
 
@@ -7130,7 +7287,7 @@ def api_portfolio_import(request):
 @csrf_exempt
 @require_GET
 def api_portfolio_export(request):
-    """Export all Portfolio Data Management rows (including custom columns) to CSV."""
+    """Export all Portfolio Data Management rows (including custom columns) to Excel (.xlsx) or CSV."""
     user = get_current_user(request)
     if not user:
         return JsonResponse({'error': 'Unauthorized'}, status=401)
@@ -7141,42 +7298,45 @@ def api_portfolio_export(request):
     custom_cols = cfg.custom_columns if cfg and isinstance(cfg.custom_columns, list) else []
     entries = PortfolioStockEntry.objects.all().order_by('-presentation_date', '-created_at')
 
-    response = HttpResponse(content_type='text/csv')
-    response['Content-Disposition'] = f'attachment; filename="Equity_Research_Portfolio_{timezone.now().strftime("%Y%m%d")}.csv"'
-    writer = csv.writer(response)
-
     base_headers = [
-        'Presentation Date', 'Presented By', 'Company Name', 'Symbol', 'Sector',
-        'Market Cap Category', 'Entry Price', 'Live Price', 'Return %', 'Target Price',
-        'Stop Loss', 'Recommendation', 'Status', 'Allocation %', 'Quantity',
-        'Thesis Summary', 'Remarks'
+        'Ticker', 'Name', 'Dropdown', 'Analysed Date', 'Price as on analysed', 'LTP', 'Return %', 'Analysis'
     ]
     custom_headers = [c['label'] for c in custom_cols]
-    writer.writerow(base_headers + custom_headers)
+    all_headers = base_headers + custom_headers
 
+    data_rows = []
     for e in entries:
         ser = _serialize_portfolio_entry(e)
+        ticker_disp = ser['symbol']
+        if ticker_disp.endswith('.NS'):
+            ticker_disp = f"NSE:{ticker_disp[:-3]}"
+        elif ticker_disp.endswith('.BO'):
+            ticker_disp = f"BSE:{ticker_disp[:-3]}"
         row = [
-            ser['presentation_date'],
-            ser['presented_by'],
+            ticker_disp,
             ser['company_name'],
-            ser['symbol'],
-            ser['sector'],
-            ser['market_cap_category'],
+            ser['holding_status'],
+            ser['presentation_date'],
             ser['entry_price'] if ser['entry_price'] is not None else '',
             ser['live_price'] if ser['live_price'] is not None else '',
             f"{ser['return_pct']}%" if ser['return_pct'] is not None else '',
-            ser['target_price'] if ser['target_price'] is not None else '',
-            ser['stop_loss'] if ser['stop_loss'] is not None else '',
-            ser['recommendation'],
-            ser['holding_status'],
-            ser['allocation_pct'] if ser['allocation_pct'] is not None else '',
-            ser['quantity'] if ser['quantity'] is not None else '',
             ser['thesis_summary'],
-            ser['remarks'],
         ]
         for c in custom_cols:
             row.append((ser['custom_fields'] or {}).get(c['key'], ''))
-        writer.writerow(row)
+        data_rows.append(row)
 
+    today_str = timezone.now().strftime('%Y%m%d')
+    if request.GET.get('format') == 'csv':
+        response = HttpResponse(content_type='text/csv')
+        response['Content-Disposition'] = f'attachment; filename="Equity_Research_Portfolio_{today_str}.csv"'
+        writer = csv.writer(response)
+        writer.writerow(all_headers)
+        for r in data_rows:
+            writer.writerow(r)
+        return response
+
+    xlsx_bytes = _build_xlsx_bytes('Portfolio Data', [all_headers] + data_rows, header_row_idx=0, header_fill_hex='D97706')
+    response = HttpResponse(xlsx_bytes, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    response['Content-Disposition'] = f'attachment; filename="Equity_Research_Portfolio_{today_str}.xlsx"'
     return response

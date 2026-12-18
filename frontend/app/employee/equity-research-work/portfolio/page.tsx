@@ -486,7 +486,7 @@ export default function PortfolioDataManagementPage() {
     }
   };
 
-  const handleExportCsv = async () => {
+  const handleExportExcel = async () => {
     try {
       const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
       const token = localStorage.getItem('ops_token');
@@ -498,7 +498,7 @@ export default function PortfolioDataManagementPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Equity_Research_Portfolio_${new Date().toISOString().split('T')[0]}.csv`;
+      a.download = `Equity_Research_Portfolio_${new Date().toISOString().split('T')[0]}.xlsx`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -565,11 +565,11 @@ export default function PortfolioDataManagementPage() {
           </button>
           <button
             type="button"
-            onClick={handleExportCsv}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 hover:bg-slate-100 transition cursor-pointer"
+            onClick={handleExportExcel}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
+            <span>Export Excel (.xlsx)</span>
           </button>
           <button
             type="button"

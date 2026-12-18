@@ -95,7 +95,7 @@ export default function StockPerformanceTrackerPage() {
   // ── Saved Reports & Bulk Import State ──
   const [savedReports, setSavedReports] = useState<any[]>([]);
   const [showBulkModal, setShowBulkModal] = useState(false);
-  const [bulkTab, setBulkTab] = useState<'paste' | 'file'>('paste');
+  const [bulkTab, setBulkTab] = useState<'paste' | 'file'>('file');
   const [bulkPasteText, setBulkPasteText] = useState('');
   const [bulkDefaultDate, setBulkDefaultDate] = useState(new Date().toISOString().split('T')[0]);
   const [bulkFile, setBulkFile] = useState<File | null>(null);
@@ -417,11 +417,12 @@ export default function StockPerformanceTrackerPage() {
     }
   };
 
-  const handleExportCsv = async () => {
+  const handleExportExcel = async (isTemplate = false) => {
     try {
       const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
       const token = localStorage.getItem('ops_token');
-      const res = await fetch(`${baseUrl}/ia/recommendations/export?as_of_date=${asOfDate}`, {
+      const qs = isTemplate ? 'template=1' : `as_of_date=${asOfDate}`;
+      const res = await fetch(`${baseUrl}/ia/recommendations/export?${qs}`, {
         headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
       });
       if (!res.ok) return;
@@ -429,7 +430,9 @@ export default function StockPerformanceTrackerPage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Stock_Price_Return_Tracker_${asOfDate}.csv`;
+      a.download = isTemplate
+        ? 'Stock_Tracker_Import_Template.xlsx'
+        : `Stock_Price_Return_Tracker_${asOfDate}.xlsx`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -597,19 +600,22 @@ export default function StockPerformanceTrackerPage() {
           </button>
           <button
             type="button"
-            onClick={() => setShowBulkModal(true)}
+            onClick={() => {
+              setBulkTab('file');
+              setShowBulkModal(true);
+            }}
             className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 rounded-xl hover:bg-indigo-100 transition cursor-pointer"
           >
             <UploadCloud className="w-3.5 h-3.5" />
-            <span>Import Stocks</span>
+            <span>Import Excel</span>
           </button>
           <button
             type="button"
-            onClick={handleExportCsv}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-xl hover:bg-slate-100 transition cursor-pointer"
+            onClick={() => handleExportExcel(false)}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl hover:bg-emerald-100 transition cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
+            <span>Export Excel</span>
           </button>
           <button
             type="button"
@@ -1664,24 +1670,34 @@ export default function StockPerformanceTrackerPage() {
               </button>
             </div>
 
-            <div className="flex gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs font-bold">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2 text-xs font-bold">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkTab('file')}
+                  className={`px-3.5 py-1.5 rounded-xl cursor-pointer ${
+                    bulkTab === 'file' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  Upload Excel (.xlsx) / CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkTab('paste')}
+                  className={`px-3.5 py-1.5 rounded-xl cursor-pointer ${
+                    bulkTab === 'paste' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
+                  }`}
+                >
+                  Paste from Excel / List
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => setBulkTab('paste')}
-                className={`px-3.5 py-1.5 rounded-xl cursor-pointer ${
-                  bulkTab === 'paste' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
-                }`}
+                onClick={() => handleExportExcel(true)}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition cursor-pointer"
               >
-                Paste from Excel / List
-              </button>
-              <button
-                type="button"
-                onClick={() => setBulkTab('file')}
-                className={`px-3.5 py-1.5 rounded-xl cursor-pointer ${
-                  bulkTab === 'file' ? 'bg-indigo-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'
-                }`}
-              >
-                Upload Excel (.xlsx) / CSV
+                <Download className="w-3.5 h-3.5" />
+                <span>Sample Excel (.xlsx)</span>
               </button>
             </div>
 
