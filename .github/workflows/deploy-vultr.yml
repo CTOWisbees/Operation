@@ -1,0 +1,36 @@
+name: Deploy Operations Portal to Vultr VPS
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: ${{ secrets.VULTR_HOST != '' && secrets.VULTR_USER != '' && secrets.VULTR_SSH_KEY != '' }}
+    steps:
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VULTR_HOST }}
+          username: ${{ secrets.VULTR_USER }}
+          key: ${{ secrets.VULTR_SSH_KEY }}
+          port: ${{ secrets.VULTR_PORT || 22 }}
+          script: |
+            set -e
+            cd /var/www/operations_portal
+            git fetch origin main
+            git checkout main
+            git pull origin main
+
+            cd /var/www/operations_portal/backend
+            ./venv/bin/pip install -r requirements.txt
+            ./venv/bin/python manage.py migrate --noinput
+            ./venv/bin/python manage.py collectstatic --noinput
+
+            cd /var/www/operations_portal/frontend
+            npm ci
+            npm run build
+
+            sudo systemctl restart ops-backend ops-frontend
