@@ -868,7 +868,7 @@ export default function EquityResearchReportPage() {
             background-color: #ffffff !important;
             color: #0f172a !important;
             margin: 0 !important;
-            padding: 0 !important;
+            padding: 12mm 14mm !important;
             width: 100% !important;
             min-height: 100% !important;
             -webkit-print-color-adjust: exact !important;
@@ -915,7 +915,7 @@ export default function EquityResearchReportPage() {
             width: 100% !important;
             max-width: 100% !important;
             margin: 0 !important;
-            padding: 0 !important;
+            padding: 12mm 14mm !important;
             border: none !important;
             outline: none !important;
             box-shadow: none !important;
@@ -931,10 +931,10 @@ export default function EquityResearchReportPage() {
             box-shadow: none !important;
           }
 
-          /* 5. A4 Page Dimensions with clean margins */
+          /* 5. A4 Page Dimensions: margin 0 suppresses browser date/URL print headers & footers */
           @page {
             size: A4 portrait;
-            margin: 12mm 14mm;
+            margin: 0;
             background: #ffffff !important;
           }
 
@@ -1162,21 +1162,21 @@ export default function EquityResearchReportPage() {
         </div>
 
         {/* 3. 4-Box Key Metrics Highlight Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-300 rounded-lg overflow-hidden text-center divide-x divide-y sm:divide-y-0 divide-slate-300 mb-8 bg-slate-50/50">
-          <div className="p-2.5 sm:p-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 print:grid-cols-4 border border-slate-300 rounded-lg overflow-hidden text-center divide-x divide-y sm:divide-y-0 print:divide-y-0 divide-slate-300 mb-8 bg-slate-50/50">
+          <div className="p-2.5 sm:p-4 min-w-0 flex flex-col justify-center items-center">
             <div className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
               ACTION RATING
             </div>
-            <div className={`text-lg sm:text-2xl font-black ${recColor}`}>
+            <div className={`text-sm sm:text-base md:text-lg print:text-base font-black tracking-tight leading-tight break-words max-w-full ${recColor}`}>
               {recommendation.toUpperCase()}
             </div>
           </div>
 
-          <div className="p-2.5 sm:p-4">
+          <div className="p-2.5 sm:p-4 min-w-0 flex flex-col justify-center items-center">
             <div className="text-[9px] sm:text-[10px] font-bold text-slate-500 uppercase tracking-wider mb-1">
               CURRENT MARKET PRICE
             </div>
-            <div className="text-lg sm:text-2xl font-black text-slate-900 truncate">
+            <div className="text-base sm:text-xl print:text-lg font-black text-slate-900 truncate max-w-full">
               ₹{currentPrice}
             </div>
           </div>
@@ -1640,12 +1640,6 @@ export default function EquityResearchReportPage() {
               </tbody>
             </table>
           </div>
-        </div>
-
-        {/* Footer Notice */}
-        <div className="mt-8 pt-4 border-t border-slate-200 text-[10px] text-slate-400 flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>WisBees Intelligence Research &middot; Confidential Institutional Dossier</span>
-          <span>Generated on {priceAsOn} {savedDbId ? `&bull; Saved in Cloud DB (Record #${savedDbId})` : ''}</span>
         </div>
 
       </div>
