@@ -949,7 +949,7 @@ export default function EquityResearchReportPage() {
             width: 100% !important;
             max-width: 100% !important;
             margin: 0 !important;
-            padding: 10mm 12mm !important;
+            padding: 0 !important;
             border: none !important;
             outline: none !important;
             box-shadow: none !important;
@@ -981,11 +981,17 @@ export default function EquityResearchReportPage() {
             box-shadow: none !important;
           }
 
-          /* 5. A4 Page Dimensions: margin 0 suppresses browser date/URL print headers & footers */
+          /* 5. A4 Page Dimensions: 4-side margins on EVERY page + suppress browser print headers/footers */
           @page {
             size: A4 portrait;
-            margin: 0;
+            margin: 12mm 14mm;
             background: #ffffff !important;
+            @top-left { content: none; }
+            @top-center { content: none; }
+            @top-right { content: none; }
+            @bottom-left { content: none; }
+            @bottom-center { content: none; }
+            @bottom-right { content: none; }
           }
 
           /* 6. Page Breaks and Orphan Prevention */
