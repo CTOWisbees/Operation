@@ -173,9 +173,7 @@ body {
 
   /* 3. Strip layout constraints and dark backgrounds from ancestor wrappers */
   body > div,
-  div.min-h-screen,
-  div.flex,
-  div.flex-1,
+  div:has(#equity-research-dossier-paper),
   main {
     background: #ffffff !important;
     background-color: #ffffff !important;
