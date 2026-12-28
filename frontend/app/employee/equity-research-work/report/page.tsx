@@ -926,6 +926,7 @@ export default function EquityResearchReportPage() {
           div.min-h-screen,
           div.flex,
           div.flex-1,
+          div:has(#equity-research-dossier-paper),
           main {
             background: #ffffff !important;
             background-color: #ffffff !important;
