@@ -509,14 +509,6 @@ export default function SavedReportsHubPage() {
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleTrackSingleReport(rep)}
-                            className="p-1.5 rounded-lg border border-emerald-200 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
-                            title="Push Price to Return Tracker"
-                          >
-                            <TrendingUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
                             onClick={() => handleDeleteReport(rep)}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
                             title="Delete"

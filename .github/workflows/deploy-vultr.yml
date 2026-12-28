@@ -1,14 +1,11 @@
 name: Deploy Operations Portal to Vultr VPS
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    if: ${{ secrets.VULTR_HOST != '' && secrets.VULTR_USER != '' && secrets.VULTR_SSH_KEY != '' }}
     steps:
       - name: Deploy over SSH
         uses: appleboy/ssh-action@v1.0.3
