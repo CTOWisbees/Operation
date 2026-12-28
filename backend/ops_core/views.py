@@ -6698,21 +6698,42 @@ def api_equity_report_save(request):
 
     # Simultaneously sync to Price & Return Tracker (StockRecommendation)
     if current_price and current_price > 0:
-        StockRecommendation.objects.update_or_create(
-            symbol=symbol,
-            recommended_date=analysis_date,
-            defaults={
-                'company_name': company_name,
-                'sector': sector,
-                'recommendation_type': recommendation or 'Buy',
-                'buying_price': current_price,
-                'current_price': current_price,
-                'target_price': target_price if target_price and target_price > 0 else None,
-                'time_horizon': time_horizon,
-                'created_by': user,
-                'created_by_name': creator_name,
-            }
-        )
+        try:
+            existing_rec = StockRecommendation.objects.filter(source_report=report).first() or \
+                StockRecommendation.objects.filter(symbol=symbol, recommendation_date=analysis_date).first()
+            rec_target = target_price if target_price and target_price > 0 else current_price
+            if existing_rec:
+                existing_rec.company_name = company_name
+                existing_rec.sector = sector
+                existing_rec.department = department
+                existing_rec.recommendation_type = recommendation or 'Buy'
+                existing_rec.recommendation_date = analysis_date
+                existing_rec.recommended_price = current_price
+                existing_rec.current_price = current_price
+                existing_rec.target_price = rec_target
+                existing_rec.time_horizon = time_horizon
+                existing_rec.source_report = report
+                existing_rec.save()
+            else:
+                StockRecommendation.objects.create(
+                    symbol=symbol,
+                    company_name=company_name,
+                    sector=sector,
+                    department=department,
+                    client_name='',
+                    recommendation_type=recommendation or 'Buy',
+                    recommendation_date=analysis_date,
+                    recommended_price=current_price,
+                    current_price=current_price,
+                    target_price=rec_target,
+                    time_horizon=time_horizon,
+                    status='Active',
+                    notes='',
+                    created_by=user,
+                    source_report=report,
+                )
+        except Exception as sync_err:
+            print(f"[Auto-Sync to Return Tracker Warning]: {sync_err}")
     else:
         report = EquityResearchReport.objects.create(
             created_by=user,
