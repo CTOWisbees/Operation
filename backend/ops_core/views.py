@@ -6739,8 +6739,30 @@ def api_equity_report_save(request):
         report.version += 1
         report.save()
         action_msg = f"Updated equity research report for {company_name} ({symbol}) v{report.version}"
+    else:
+        report = EquityResearchReport.objects.create(
+            created_by=user,
+            created_by_name=creator_name,
+            department=department,
+            analysis_date=analysis_date,
+            symbol=symbol,
+            company_name=company_name,
+            sector=sector,
+            current_price=current_price if current_price > 0 else None,
+            target_price=target_price if target_price > 0 else None,
+            recommendation=recommendation,
+            time_horizon=time_horizon,
+            comp_mode=comp_mode,
+            report_data=full_dossier_data,
+            chart_image_url=chart_image_url,
+            source_type=source_type,
+            attached_file_name=attached_file_name,
+            attached_file_base64=attached_file_base64,
+            version=1,
+        )
+        action_msg = f"Generated & saved equity research report for {company_name} ({symbol})"
 
-    # Simultaneously sync to Price & Return Tracker (StockRecommendation)
+    # Automatically sync to Price & Return Tracker (StockRecommendation)
     if current_price and current_price > 0:
         try:
             existing_rec = StockRecommendation.objects.filter(source_report=report).first() or \
@@ -6778,39 +6800,6 @@ def api_equity_report_save(request):
                 )
         except Exception as sync_err:
             print(f"[Auto-Sync to Return Tracker Warning]: {sync_err}")
-    else:
-        report = EquityResearchReport.objects.create(
-            created_by=user,
-            created_by_name=creator_name,
-            department=department,
-            analysis_date=analysis_date,
-            symbol=symbol,
-            company_name=company_name,
-            sector=sector,
-            current_price=current_price if current_price > 0 else None,
-            target_price=target_price if target_price > 0 else None,
-            recommendation=recommendation,
-            time_horizon=time_horizon,
-            comp_mode=comp_mode,
-            report_data=full_dossier_data,
-            chart_image_url=chart_image_url,
-            source_type=source_type,
-            attached_file_name=attached_file_name,
-            attached_file_base64=attached_file_base64,
-            version=1,
-        )
-        action_msg = f"Generated & saved equity research report for {company_name} ({symbol})"
-
-    # Automatically keep any linked StockRecommendation synchronized with report analysis price
-    if current_price > 0:
-        linked_rec = StockRecommendation.objects.filter(source_report=report).first()
-        if linked_rec:
-            linked_rec.recommended_price = current_price
-            if analysis_date:
-                linked_rec.recommendation_date = analysis_date
-            if target_price > 0:
-                linked_rec.target_price = target_price
-            linked_rec.save()
 
     ActivityLog.objects.create(user=user, action=action_msg)
 
