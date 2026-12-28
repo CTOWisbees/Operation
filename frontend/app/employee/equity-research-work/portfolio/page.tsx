@@ -535,7 +535,7 @@ export default function PortfolioDataManagementPage() {
         <div>
           <h1 className="text-lg sm:text-xl font-black text-[var(--text-primary)] tracking-tight flex items-center gap-2">
             <Briefcase className="w-5 h-5 text-blue-500" />
-            <span>Portfolio Data Management — Equity Research Group</span>
+            <span>Equity Research Tracker</span>
           </h1>
           <p className="text-xs text-[var(--text-muted)] mt-0.5">
             Track stocks presented in the Equity Research Group with live LTP &amp; 100-Day Chart auto-fetched, and manual Selection &amp; Analysis.
@@ -679,7 +679,6 @@ export default function PortfolioDataManagementPage() {
                   <th className="px-3 py-3 text-center whitespace-nowrap">Selection</th>
                   <th className="px-4 py-3 text-right whitespace-nowrap">Price as on analysed</th>
                   <th className="px-4 py-3 text-right whitespace-nowrap">LTP (Live)</th>
-                  <th className="px-3 py-3 text-center whitespace-nowrap">100 Day Chart</th>
                   <th className="px-4 py-3 min-w-[320px]">Analysis</th>
                   {customColumns.map((c) => (
                     <th key={c.key} className="px-3 py-3 whitespace-nowrap">
@@ -811,11 +810,6 @@ export default function PortfolioDataManagementPage() {
                             {retPos ? `+${e.return_pct}` : e.return_pct}%
                           </div>
                         )}
-                      </td>
-
-                      {/* 100 Day Chart */}
-                      <td className="px-3 py-2.5 text-center">
-                        <Sparkline100Day values={e.chart_100d} />
                       </td>
 
                       {/* Analysis */}

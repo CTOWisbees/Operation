@@ -1329,7 +1329,7 @@ export default function EquityResearchWorkPage() {
               <TrendingUp className="w-4 h-4 text-violet-600 dark:text-violet-400" />
             </div>
             <div>
-              <span className="text-sm font-black text-[var(--text-primary)] block">Institutional Stock Research Compiler Engine</span>
+              <span className="text-sm font-black text-[var(--text-primary)] block">Generate Research Report</span>
               {companyName && (
                 <span className="text-[11px] text-violet-600 dark:text-violet-400 font-semibold">{companyName} ({stockQuery})</span>
               )}

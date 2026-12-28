@@ -397,8 +397,8 @@ export function Sidebar({ user, mobileOpen, setMobileOpen }: SidebarProps) {
                 <div className="space-y-1">
                   {[
                     { name: 'Price & Return Tracker', href: '/employee/equity-research-work/performance', icon: TrendingUp },
-                    { name: 'Portfolio Data Management', href: '/employee/equity-research-work/portfolio', icon: Briefcase },
-                    { name: 'Research Compiler', href: '/employee/equity-research-work', icon: BarChart2 },
+                    { name: 'Equity Research Tracker', href: '/employee/equity-research-work/portfolio', icon: Briefcase },
+                    { name: 'Generate Research Report', href: '/employee/equity-research-work', icon: BarChart2 },
                     { name: 'Saved Reports Hub', href: '/employee/equity-research-work/reports', icon: Database },
                     { name: 'Report Viewer', href: '/employee/equity-research-work/report', icon: FileSpreadsheet },
                   ].map((item) => {

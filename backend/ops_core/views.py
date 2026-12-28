@@ -6695,6 +6695,24 @@ def api_equity_report_save(request):
         report.version += 1
         report.save()
         action_msg = f"Updated equity research report for {company_name} ({symbol}) v{report.version}"
+
+    # Simultaneously sync to Price & Return Tracker (StockRecommendation)
+    if current_price and current_price > 0:
+        StockRecommendation.objects.update_or_create(
+            symbol=symbol,
+            recommended_date=analysis_date,
+            defaults={
+                'company_name': company_name,
+                'sector': sector,
+                'recommendation_type': recommendation or 'Buy',
+                'buying_price': current_price,
+                'current_price': current_price,
+                'target_price': target_price if target_price and target_price > 0 else None,
+                'time_horizon': time_horizon,
+                'created_by': user,
+                'created_by_name': creator_name,
+            }
+        )
     else:
         report = EquityResearchReport.objects.create(
             created_by=user,

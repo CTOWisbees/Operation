@@ -28,13 +28,13 @@ export function EquityResearchTabs({ rightSlot }: EquityResearchTabsProps) {
     },
     {
       href: '/employee/equity-research-work/portfolio',
-      label: 'Portfolio Data Management',
+      label: 'Equity Research Tracker',
       icon: Briefcase,
       accent: 'blue',
     },
     {
       href: '/employee/equity-research-work',
-      label: 'Research Compiler',
+      label: 'Generate Research Report',
       icon: FileBarChart2,
       accent: 'violet',
     },
