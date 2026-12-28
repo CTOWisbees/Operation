@@ -78,6 +78,7 @@ urlpatterns = [
     # IA (Institutional Stock Research & Recommendations Performance) endpoints
     path('ia/search-stocks', views.api_ia_search_stocks, name='api_ia_search_stocks'),
     path('ia/fetch-stock-data', views.api_ia_fetch_stock_data, name='api_ia_fetch_stock_data'),
+    path('ia/stock-chart', views.api_ia_stock_chart, name='api_ia_stock_chart'),
     path('ia/recommendations', views.api_stock_recommendations_list, name='api_stock_recommendations_list'),
     path('ia/recommendations/create', views.api_stock_recommendation_create, name='api_stock_recommendation_create'),
     path('ia/recommendations/<int:pk>/update', views.api_stock_recommendation_update, name='api_stock_recommendation_update'),

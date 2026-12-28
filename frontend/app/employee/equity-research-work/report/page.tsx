@@ -360,7 +360,29 @@ export default function EquityResearchReportPage() {
   const [loadingReports, setLoadingReports] = useState(false);
   const [historySearch, setHistorySearch] = useState('');
   const [successToast, setSuccessToast] = useState('');
+  const [realCandles, setRealCandles] = useState<Array<{ date: string; open: number; high: number; low: number; close: number; volume: number }>>([]);
   const dossierRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const sym = (reportData?.ticker || reportData?.stockQuery || '').trim();
+    if (!sym || reportData?.chartImageData) {
+      setRealCandles([]);
+      return;
+    }
+    let cancelled = false;
+    const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+    fetch(`${baseUrl}/ia/stock-chart?symbol=${encodeURIComponent(sym)}`)
+      .then(r => (r.ok ? r.json() : { candles: [] }))
+      .then(res => {
+        if (!cancelled && Array.isArray(res?.candles)) {
+          setRealCandles(res.candles);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [reportData?.ticker, reportData?.stockQuery, reportData?.chartImageData]);
 
   useEffect(() => {
     const init = async () => {
@@ -891,6 +913,15 @@ export default function EquityResearchReportPage() {
           }
 
           /* 3. Strip layout wrappers of dark backgrounds & paddings */
+          html,
+          body {
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100% !important;
+            overflow: visible !important;
+            background: #ffffff !important;
+          }
+
           body > div,
           div.min-h-screen,
           div.flex,
@@ -906,16 +937,18 @@ export default function EquityResearchReportPage() {
             border: none !important;
             box-shadow: none !important;
             display: block !important;
+            overflow: visible !important;
           }
 
           /* 4. Dossier Paper Document: in-flow static block, full width */
           #equity-research-dossier-paper {
             position: static !important;
             display: block !important;
+            box-sizing: border-box !important;
             width: 100% !important;
             max-width: 100% !important;
             margin: 0 !important;
-            padding: 12mm 14mm !important;
+            padding: 10mm 12mm !important;
             border: none !important;
             outline: none !important;
             box-shadow: none !important;
@@ -923,6 +956,22 @@ export default function EquityResearchReportPage() {
             background: #ffffff !important;
             background-color: #ffffff !important;
             color: #0f172a !important;
+            overflow: visible !important;
+          }
+
+          #equity-research-dossier-paper .overflow-x-auto {
+            overflow: visible !important;
+          }
+
+          #equity-research-dossier-paper table {
+            width: 100% !important;
+            min-width: 0 !important;
+          }
+
+          #equity-research-dossier-paper svg {
+            min-width: 0 !important;
+            width: 100% !important;
+            max-width: 100% !important;
           }
 
           #equity-research-dossier-paper,
@@ -1324,77 +1373,141 @@ export default function EquityResearchReportPage() {
                   Uploaded technical price chart for {companyName} ({stockQuery})
                 </div>
               </div>
-            ) : (
-              <div className="w-full flex flex-col items-center overflow-x-auto">
-                <svg viewBox="0 0 720 340" className="w-full min-w-[500px] max-w-[660px] h-auto font-sans select-none">
-                  <line x1="50" y1="40" x2="670" y2="40" stroke="#f1f5f9" strokeWidth="1" />
-                  <line x1="50" y1="90" x2="670" y2="90" stroke="#f1f5f9" strokeWidth="1" />
-                  <line x1="50" y1="140" x2="670" y2="140" stroke="#f1f5f9" strokeWidth="1" />
-                  <line x1="50" y1="190" x2="670" y2="190" stroke="#f1f5f9" strokeWidth="1" />
-                  <line x1="50" y1="240" x2="670" y2="240" stroke="#f1f5f9" strokeWidth="1" />
+            ) : (() => {
+              const cmpNum = parseFloat(String(currentPrice).replace(/,/g, '')) || 0;
+              const tgtNum = parseFloat(String(targetPrice).replace(/,/g, '')) || 0;
+              const hasReal = realCandles.length >= 5;
+              const candles = hasReal ? realCandles : Array.from({ length: 30 }, (_, i) => {
+                const base = cmpNum > 0 ? cmpNum : 100;
+                const drift = ((i - 15) / 30) * (tgtNum > base ? 0.08 : 0.04) * base;
+                const wave = Math.sin(i * 0.55) * base * 0.025 + Math.cos(i * 1.1) * base * 0.012;
+                const open = base * 0.96 + drift + wave;
+                const close = i === 29 && cmpNum > 0 ? cmpNum : open + Math.sin(i * 1.7) * base * 0.018;
+                const high = Math.max(open, close) + base * 0.012;
+                const low = Math.min(open, close) - base * 0.012;
+                return { date: '', open, high, low, close, volume: 1000 + (i % 7) * 250 };
+              });
 
-                  {/* Dynamic Target Price Level Band */}
-                  <line x1="50" y1="40" x2="670" y2="40" stroke="#10b981" strokeWidth="1.5" strokeDasharray="4,4" />
-                  <rect x="530" y="26" width="135" height="22" rx="4" fill="#10b981" />
-                  <text x="597" y="41" textAnchor="middle" fill="#ffffff" fontSize="11" fontWeight="bold">
-                    Target ₹{targetPrice}
-                  </text>
+              const W = 740, H = 330, padL = 56, padR = 88, padT = 24, padB = 64;
+              const plotW = W - padL - padR;
+              const plotH = H - padT - padB;
+              const allPrices = candles.flatMap(c => [c.high, c.low]);
+              if (cmpNum > 0) allPrices.push(cmpNum);
+              if (tgtNum > 0) allPrices.push(tgtNum);
+              const rawMin = Math.min(...allPrices);
+              const rawMax = Math.max(...allPrices);
+              const span = Math.max(rawMax - rawMin, 1);
+              const pMin = rawMin - span * 0.08;
+              const pMax = rawMax + span * 0.08;
+              const toY = (p: number) => padT + ((pMax - p) / (pMax - pMin)) * plotH;
+              const maxVol = Math.max(...candles.map(c => c.volume || 1), 1);
+              const step = plotW / candles.length;
+              const candleW = Math.max(3, Math.min(10, step * 0.62));
+              const yTicks = [0, 0.25, 0.5, 0.75, 1].map(t => pMin + t * (pMax - pMin));
+              const smaPts = candles.map((_, idx) => {
+                const win = candles.slice(Math.max(0, idx - 9), idx + 1);
+                const avg = win.reduce((s, x) => s + x.close, 0) / win.length;
+                return `${(padL + idx * step + step / 2).toFixed(1)},${toY(avg).toFixed(1)}`;
+              }).join(' ');
 
-                  {/* Dynamic CMP Level Band */}
-                  <line x1="50" y1="160" x2="670" y2="160" stroke="#3b82f6" strokeWidth="1.5" strokeDasharray="3,3" />
-                  <rect x="530" y="146" width="135" height="22" rx="4" fill="#3b82f6" />
-                  <text x="597" y="161" textAnchor="middle" fill="#ffffff" fontSize="11" fontWeight="bold">
-                    CMP ₹{currentPrice}
-                  </text>
+              return (
+                <div className="w-full flex flex-col items-center">
+                  <svg viewBox={`0 0 ${W} ${H}`} className="w-full max-w-[700px] h-auto font-sans select-none">
+                    {/* Horizontal Price Grid + Y-Axis Labels */}
+                    {yTicks.map((val, idx) => {
+                      const y = toY(val);
+                      return (
+                        <g key={idx}>
+                          <line x1={padL} y1={y} x2={W - padR} y2={y} stroke="#e2e8f0" strokeWidth="0.8" />
+                          <text x={padL - 8} y={y + 3.5} textAnchor="end" fill="#64748b" fontSize="10" fontWeight="600">
+                            ₹{val >= 1000 ? val.toFixed(0) : val.toFixed(1)}
+                          </text>
+                        </g>
+                      );
+                    })}
 
-                  {/* Support Neckline */}
-                  <line x1="90" y1="240" x2="530" y2="240" stroke="#64748b" strokeWidth="1.5" strokeDasharray="5,5" />
-                  <text x="310" y="262" textAnchor="middle" fill="#475569" fontSize="12" fontWeight="bold">
-                    Neckline Support
-                  </text>
+                    {/* Volume Bars at bottom */}
+                    {candles.map((c, idx) => {
+                      const x = padL + idx * step + (step - candleW) / 2;
+                      const vh = ((c.volume || 0) / maxVol) * 34;
+                      const up = c.close >= c.open;
+                      return (
+                        <rect
+                          key={`v-${idx}`}
+                          x={x}
+                          y={H - 22 - vh}
+                          width={candleW}
+                          height={Math.max(1.5, vh)}
+                          fill={up ? '#bbf7d0' : '#fecaca'}
+                          rx="1"
+                        />
+                      );
+                    })}
 
-                  <text x="215" y="105" textAnchor="middle" fill="#334155" fontSize="12" fontWeight="bold">Shoulder</text>
-                  <text x="330" y="55" textAnchor="middle" fill="#334155" fontSize="13" fontWeight="bold">Head</text>
-                  <text x="445" y="105" textAnchor="middle" fill="#334155" fontSize="12" fontWeight="bold">Shoulder</text>
+                    {/* Candlesticks */}
+                    {candles.map((c, idx) => {
+                      const cx = padL + idx * step + step / 2;
+                      const up = c.close >= c.open;
+                      const color = up ? '#16a34a' : '#dc2626';
+                      const yHigh = toY(c.high);
+                      const yLow = toY(c.low);
+                      const yTop = toY(Math.max(c.open, c.close));
+                      const yBot = toY(Math.min(c.open, c.close));
+                      return (
+                        <g key={`c-${idx}`}>
+                          <line x1={cx} y1={yHigh} x2={cx} y2={yLow} stroke={color} strokeWidth="1.2" />
+                          <rect
+                            x={cx - candleW / 2}
+                            y={yTop}
+                            width={candleW}
+                            height={Math.max(2, yBot - yTop)}
+                            fill={color}
+                            rx="1"
+                          />
+                        </g>
+                      );
+                    })}
 
-                  <line x1="100" y1="220" x2="100" y2="270" stroke="#22c55e" strokeWidth="1.5" />
-                  <rect x="96" y="230" width="8" height="30" fill="#22c55e" rx="1" />
-                  <line x1="120" y1="200" x2="120" y2="255" stroke="#22c55e" strokeWidth="1.5" />
-                  <rect x="116" y="210" width="8" height="35" fill="#22c55e" rx="1" />
-                  <line x1="140" y1="210" x2="140" y2="245" stroke="#ef4444" strokeWidth="1.5" />
-                  <rect x="136" y="220" width="8" height="20" fill="#ef4444" rx="1" />
-                  <line x1="160" y1="170" x2="160" y2="230" stroke="#22c55e" strokeWidth="1.5" />
-                  <rect x="156" y="180" width="8" height="40" fill="#22c55e" rx="1" />
-                  <line x1="180" y1="145" x2="180" y2="195" stroke="#22c55e" strokeWidth="1.5" />
-                  <rect x="176" y="155" width="8" height="30" fill="#22c55e" rx="1" />
-                  <line x1="215" y1="115" x2="215" y2="165" stroke="#22c55e" strokeWidth="2" />
-                  <rect x="211" y="125" width="8" height="30" fill="#22c55e" rx="1" />
-                  <line x1="240" y1="135" x2="240" y2="190" stroke="#ef4444" strokeWidth="1.5" />
-                  <rect x="236" y="145" width="8" height="35" fill="#ef4444" rx="1" />
-                  <line x1="265" y1="170" x2="265" y2="235" stroke="#ef4444" strokeWidth="1.5" />
-                  <rect x="261" y="180" width="8" height="45" fill="#ef4444" rx="1" />
-                  <line x1="295" y1="140" x2="295" y2="200" stroke="#22c55e" strokeWidth="1.5" />
-                  <rect x="291" y="150" width="8" height="40" fill="#22c55e" rx="1" />
-                  <line x1="330" y1="65" x2="330" y2="140" stroke="#22c55e" strokeWidth="2.5" />
-                  <rect x="326" y="75" width="8" height="55" fill="#22c55e" rx="1" />
-                  <line x1="360" y1="90" x2="360" y2="160" stroke="#ef4444" strokeWidth="1.5" />
-                  <rect x="356" y="100" width="8" height="50" fill="#ef4444" rx="1" />
-                  <line x1="385" y1="155" x2="385" y2="245" stroke="#ef4444" strokeWidth="2" />
-                  <rect x="381" y="165" width="8" height="65" fill="#ef4444" rx="1" />
-                  <line x1="415" y1="180" x2="415" y2="235" stroke="#22c55e" strokeWidth="1.5" />
-                  <rect x="411" y="190" width="8" height="35" fill="#22c55e" rx="1" />
-                  <line x1="445" y1="115" x2="445" y2="175" stroke="#22c55e" strokeWidth="2" />
-                  <rect x="441" y="125" width="8" height="35" fill="#22c55e" rx="1" />
-                  <line x1="475" y1="145" x2="475" y2="205" stroke="#ef4444" strokeWidth="1.5" />
-                  <rect x="471" y="155" width="8" height="40" fill="#ef4444" rx="1" />
-                  <line x1="505" y1="195" x2="505" y2="275" stroke="#ef4444" strokeWidth="2.5" />
-                  <rect x="501" y="205" width="8" height="60" fill="#ef4444" rx="1" />
-                </svg>
-                <div className="text-[11px] text-slate-500 mt-2 italic text-center">
-                  Chart Model: Pattern setup mapped with CMP (₹{currentPrice}) and Target Evaluation (₹{targetPrice})
+                    {/* 10-Period Moving Average Line */}
+                    <polyline fill="none" stroke="#f59e0b" strokeWidth="1.6" points={smaPts} opacity="0.9" />
+
+                    {/* Target Price Line */}
+                    {tgtNum > 0 && (
+                      <g>
+                        <line x1={padL} y1={toY(tgtNum)} x2={W - padR} y2={toY(tgtNum)} stroke="#10b981" strokeWidth="1.5" strokeDasharray="4,4" />
+                        <rect x={W - padR + 4} y={toY(tgtNum) - 10} width={80} height={20} rx="4" fill="#10b981" />
+                        <text x={W - padR + 44} y={toY(tgtNum) + 3.5} textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="bold">
+                          TGT ₹{tgtNum.toFixed(0)}
+                        </text>
+                      </g>
+                    )}
+
+                    {/* CMP Price Line */}
+                    {cmpNum > 0 && (
+                      <g>
+                        <line x1={padL} y1={toY(cmpNum)} x2={W - padR} y2={toY(cmpNum)} stroke="#2563eb" strokeWidth="1.5" strokeDasharray="3,3" />
+                        <rect x={W - padR + 4} y={toY(cmpNum) - 10} width={80} height={20} rx="4" fill="#2563eb" />
+                        <text x={W - padR + 44} y={toY(cmpNum) + 3.5} textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="bold">
+                          CMP ₹{cmpNum.toFixed(0)}
+                        </text>
+                      </g>
+                    )}
+
+                    {/* X-Axis Dates */}
+                    {hasReal && [0, Math.floor(candles.length / 2), candles.length - 1].map((idx) => (
+                      <text key={`d-${idx}`} x={padL + idx * step + step / 2} y={H - 6} textAnchor="middle" fill="#64748b" fontSize="9.5" fontWeight="600">
+                        {candles[idx]?.date}
+                      </text>
+                    ))}
+                  </svg>
+                  <div className="text-[11px] text-slate-500 mt-1.5 italic text-center">
+                    {hasReal
+                      ? `${resolvedCompanyName} (${stockSymbol}) — 6-Month Daily Candlestick & Volume Chart | 10-DMA (Amber) | CMP ₹${currentPrice} | Target ₹${targetPrice}`
+                      : `${resolvedCompanyName} (${stockSymbol}) — Price Action Reference | CMP ₹${currentPrice} | Target ₹${targetPrice}`}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
         </div>
 

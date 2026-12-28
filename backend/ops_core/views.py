@@ -2988,6 +2988,50 @@ def _get_yahoo_stock_chart(sym: str) -> dict:
     return {}
 
 
+def api_ia_stock_chart(request):
+    """Fetch 6-month daily OHLCV candles from Yahoo Finance for real stock chart rendering."""
+    raw = (request.GET.get('symbol') or request.GET.get('query') or '').strip()
+    if not raw:
+        return JsonResponse({'candles': []})
+    sym = _format_ticker_symbol(raw)
+    try:
+        req_url = f'https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?interval=1d&range=6mo'
+        req = urllib.request.Request(req_url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+        result = (data.get('chart', {}).get('result') or [None])[0]
+        if not result:
+            return JsonResponse({'candles': []})
+        timestamps = result.get('timestamp') or []
+        quote = (result.get('indicators', {}).get('quote') or [{}])[0]
+        opens = quote.get('open') or []
+        highs = quote.get('high') or []
+        lows = quote.get('low') or []
+        closes = quote.get('close') or []
+        volumes = quote.get('volume') or []
+        candles = []
+        for i, ts in enumerate(timestamps):
+            o = opens[i] if i < len(opens) else None
+            h = highs[i] if i < len(highs) else None
+            l = lows[i] if i < len(lows) else None
+            c = closes[i] if i < len(closes) else None
+            v = volumes[i] if i < len(volumes) else 0
+            if None in (o, h, l, c):
+                continue
+            dt_str = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime('%Y-%m-%d')
+            candles.append({
+                'date': dt_str,
+                'open': round(float(o), 2),
+                'high': round(float(h), 2),
+                'low': round(float(l), 2),
+                'close': round(float(c), 2),
+                'volume': int(v or 0),
+            })
+        return JsonResponse({'symbol': sym, 'candles': candles[-60:]})
+    except Exception:
+        return JsonResponse({'symbol': sym, 'candles': []})
+
+
 @csrf_exempt
 def api_ia_fetch_stock_data(request):
     """
