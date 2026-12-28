@@ -526,8 +526,7 @@ export default function PortfolioDataManagementPage() {
         <div className="fixed top-6 right-6 z-50 flex items-center gap-2 px-4 py-3 bg-slate-900 text-white rounded-2xl shadow-2xl border border-slate-700 text-xs font-bold">
           <Sparkles className="w-4 h-4 text-amber-400" />
           <span>{toast}</span>
-        </div>,
-        document.body
+        </div>
       )}
 
       <EquityResearchTabs />
@@ -1166,8 +1165,7 @@ export default function PortfolioDataManagementPage() {
               </button>
             </div>
           </div>
-        </div>,
-        document.body
+        </div>
       )}
 
       {/* Direct Desktop Excel / CSV Import Input */}

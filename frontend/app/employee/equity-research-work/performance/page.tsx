@@ -202,38 +202,7 @@ export default function StockPerformanceTrackerPage() {
     const timer = setTimeout(() => {
       fetchPerformanceData();
     }, 300);
-    const directImportRef = useRef<HTMLInputElement>(null);
-
-  const handleDirectExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      setBulkImporting(true);
-      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
-      const token = localStorage.getItem('ops_token');
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
-        body: fd,
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setToast({ msg: data.message || `Imported ${data.created_count} stock recommendations!`, type: 'success' });
-        fetchRecommendations();
-      } else {
-        setToast({ msg: data.error || 'Failed to import Excel.', type: 'error' });
-      }
-    } catch {
-      setToast({ msg: 'Error importing Excel file.', type: 'error' });
-    } finally {
-      setBulkImporting(false);
-    }
-  };
-
-  return () => clearTimeout(timer);
+    return () => clearTimeout(timer);
   }, [searchQuery]);
 
   // ── Sync Live Market Prices ──
@@ -319,38 +288,7 @@ export default function StockPerformanceTrackerPage() {
         setFetchingModalStock(false);
       }
     }, 250);
-    const directImportRef = useRef<HTMLInputElement>(null);
-
-  const handleDirectExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      setBulkImporting(true);
-      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
-      const token = localStorage.getItem('ops_token');
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
-        body: fd,
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setToast({ msg: data.message || `Imported ${data.created_count} stock recommendations!`, type: 'success' });
-        fetchRecommendations();
-      } else {
-        setToast({ msg: data.error || 'Failed to import Excel.', type: 'error' });
-      }
-    } catch {
-      setToast({ msg: 'Error importing Excel file.', type: 'error' });
-    } finally {
-      setBulkImporting(false);
-    }
-  };
-
-  return () => clearTimeout(timer);
+    return () => clearTimeout(timer);
   }, [modalStockQuery, showModalSuggestions]);
 
   const selectStockForModal = async (stock: any) => {
@@ -411,6 +349,37 @@ export default function StockPerformanceTrackerPage() {
       setTimeout(() => setToastMessage(''), 4000);
     } finally {
       setSyncingReports(false);
+    }
+  };
+
+  const directImportRef = useRef<HTMLInputElement>(null);
+
+  const handleDirectExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setImportingBulk(true);
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setToastMessage(data.message || `Imported ${data.created_count} stock recommendations!`);
+        window.location.reload();
+      } else {
+        setToastMessage(data.error || 'Failed to import Excel.');
+      }
+    } catch {
+      setToastMessage('Error importing Excel file.');
+    } finally {
+      setImportingBulk(false);
     }
   };
 
@@ -625,37 +594,6 @@ export default function StockPerformanceTrackerPage() {
     setAsOfDate(dStr);
   };
 
-  const directImportRef = useRef<HTMLInputElement>(null);
-
-  const handleDirectExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      setBulkImporting(true);
-      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
-      const token = localStorage.getItem('ops_token');
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
-        body: fd,
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setToast({ msg: data.message || `Imported ${data.created_count} stock recommendations!`, type: 'success' });
-        fetchRecommendations();
-      } else {
-        setToast({ msg: data.error || 'Failed to import Excel.', type: 'error' });
-      }
-    } catch {
-      setToast({ msg: 'Error importing Excel file.', type: 'error' });
-    } finally {
-      setBulkImporting(false);
-    }
-  };
-
   return (
     <div className="space-y-6 max-w-7xl mx-auto animate-fadeIn pb-24 text-slate-800 dark:text-slate-100">
       {/* ── Toast Alert ── */}
@@ -702,7 +640,7 @@ export default function StockPerformanceTrackerPage() {
           <button
             type="button"
             onClick={() => directImportRef.current?.click()}
-            disabled={bulkImporting}
+            disabled={importingBulk}
             className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 rounded-xl hover:bg-indigo-100 transition cursor-pointer disabled:opacity-50"
           >
             <UploadCloud className="w-3.5 h-3.5" />
@@ -1216,38 +1154,7 @@ export default function StockPerformanceTrackerPage() {
                     if (sortCol === 'company') return a.company_name.localeCompare(b.company_name) * mult;
                     if (sortCol === 'picked') return (a.recommended_price - b.recommended_price) * mult;
                     if (sortCol === 'today') return (a.current_price - b.current_price) * mult;
-                    const directImportRef = useRef<HTMLInputElement>(null);
-
-  const handleDirectExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      setBulkImporting(true);
-      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
-      const token = localStorage.getItem('ops_token');
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
-        body: fd,
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setToast({ msg: data.message || `Imported ${data.created_count} stock recommendations!`, type: 'success' });
-        fetchRecommendations();
-      } else {
-        setToast({ msg: data.error || 'Failed to import Excel.', type: 'error' });
-      }
-    } catch {
-      setToast({ msg: 'Error importing Excel file.', type: 'error' });
-    } finally {
-      setBulkImporting(false);
-    }
-  };
-
-  return (a.return_pct - b.return_pct) * mult;
+                    return (a.return_pct - b.return_pct) * mult;
                   })
                   .map((rec, idx) => {
                     const isPos = rec.return_pct >= 0;
@@ -1255,38 +1162,7 @@ export default function StockPerformanceTrackerPage() {
                       idx % 2 === 0
                         ? 'bg-[#d9f0f7] dark:bg-sky-950/30'
                         : 'bg-white dark:bg-slate-900/60';
-                    const directImportRef = useRef<HTMLInputElement>(null);
-
-  const handleDirectExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      setBulkImporting(true);
-      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
-      const token = localStorage.getItem('ops_token');
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
-        body: fd,
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setToast({ msg: data.message || `Imported ${data.created_count} stock recommendations!`, type: 'success' });
-        fetchRecommendations();
-      } else {
-        setToast({ msg: data.error || 'Failed to import Excel.', type: 'error' });
-      }
-    } catch {
-      setToast({ msg: 'Error importing Excel file.', type: 'error' });
-    } finally {
-      setBulkImporting(false);
-    }
-  };
-
-  return (
+                    return (
                       <tr key={rec.id} className={`${zebra} border-b border-slate-200 dark:border-slate-700/70`}>
                         <td className="px-4 py-2.5 font-extrabold text-slate-900 dark:text-white text-center border-r border-slate-200 dark:border-slate-700/70">
                           <div>{rec.company_name}</div>
@@ -1388,38 +1264,7 @@ export default function StockPerformanceTrackerPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60 font-medium">
                 {recommendations.map(rec => {
                   const isPos = rec.return_pct >= 0;
-                  const directImportRef = useRef<HTMLInputElement>(null);
-
-  const handleDirectExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      setBulkImporting(true);
-      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
-      const token = localStorage.getItem('ops_token');
-      const fd = new FormData();
-      fd.append('file', file);
-      const res = await fetch(`${baseUrl}/ia/recommendations/bulk-import`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
-        body: fd,
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setToast({ msg: data.message || `Imported ${data.created_count} stock recommendations!`, type: 'success' });
-        fetchRecommendations();
-      } else {
-        setToast({ msg: data.error || 'Failed to import Excel.', type: 'error' });
-      }
-    } catch {
-      setToast({ msg: 'Error importing Excel file.', type: 'error' });
-    } finally {
-      setBulkImporting(false);
-    }
-  };
-
-  return (
+                  return (
                     <tr
                       key={rec.id}
                       className="hover:bg-slate-50/80 dark:hover:bg-slate-750 transition-colors"
