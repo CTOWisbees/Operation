@@ -1336,13 +1336,15 @@ export default function EquityResearchWorkPage() {
             </div>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <span
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-[11px] font-bold text-emerald-700 dark:text-emerald-300"
-              title="Every compiled report is saved directly in the database and accessible to the IA department & Admins"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              {currentReportId ? `Auto-Saved Report #${currentReportId}` : 'Direct DB Auto-Save Active'}
-            </span>
+            {currentReportId && (
+              <span
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-[11px] font-bold text-emerald-700 dark:text-emerald-300"
+                title="Saved in database"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {`Report #${currentReportId}`}
+              </span>
+            )}
             <button
               type="button"
               onClick={() => {

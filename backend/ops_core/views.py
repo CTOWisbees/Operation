@@ -703,7 +703,12 @@ def api_forgot_password_send_otp(request):
         expires_at=timezone.now() + timezone.timedelta(minutes=10)
     )
 
-    send_otp_email(user.email, otp_code, user.name)
+    sent = send_otp_email(user.email, otp_code, user.name)
+    if not sent:
+        return JsonResponse({
+            'success': False,
+            'error': 'Failed to send OTP email. Please check SMTP configuration or try again.'
+        }, status=500)
 
     return JsonResponse({
         'success': True,

@@ -456,15 +456,16 @@ export default function PortfolioDataManagementPage() {
     }
   };
 
-  const handleImportSpreadsheet = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!importFile) return;
+  const handleDirectImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
     try {
       setImporting(true);
       const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
       const token = localStorage.getItem('ops_token');
       const fd = new FormData();
-      fd.append('file', importFile);
+      fd.append('file', file);
       const res = await fetch(`${baseUrl}/ia/portfolio/import`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
@@ -472,8 +473,6 @@ export default function PortfolioDataManagementPage() {
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        setShowImportModal(false);
-        setImportFile(null);
         showToast(data.message || `Imported ${data.created_count} rows with live LTP!`);
         fetchPortfolio();
       } else {
@@ -557,7 +556,7 @@ export default function PortfolioDataManagementPage() {
           </button>
           <button
             type="button"
-            onClick={() => setShowImportModal(true)}
+            onClick={() => importFileRef.current?.click()}
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 transition cursor-pointer"
           >
             <UploadCloud className="w-3.5 h-3.5" />
@@ -654,7 +653,7 @@ export default function PortfolioDataManagementPage() {
             </p>
             <div className="flex items-center justify-center gap-2 pt-2">
               <button
-                onClick={() => setShowImportModal(true)}
+                onClick={() => importFileRef.current?.click()}
                 className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer"
               >
                 Import Excel (.xlsx)
@@ -1173,59 +1172,14 @@ export default function PortfolioDataManagementPage() {
         </div>
       )}
 
-      {/* Excel / CSV Import Modal */}
-      {showImportModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <h3 className="text-base font-black flex items-center gap-2">
-                <UploadCloud className="w-5 h-5 text-indigo-500" />
-                <span>Import Portfolio Excel (.xlsx) / CSV</span>
-              </h3>
-              <button onClick={() => setShowImportModal(false)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <form onSubmit={handleImportSpreadsheet} className="space-y-4 text-xs">
-              <div
-                onClick={() => importFileRef.current?.click()}
-                className="border-2 border-dashed border-indigo-300 dark:border-indigo-800 bg-indigo-50/40 dark:bg-indigo-950/20 rounded-2xl p-8 text-center cursor-pointer hover:border-indigo-500 transition"
-              >
-                <input
-                  ref={importFileRef}
-                  type="file"
-                  accept=".xlsx,.csv"
-                  onChange={(e) => setImportFile(e.target.files?.[0] || null)}
-                  className="hidden"
-                />
-                <UploadCloud className="w-8 h-8 text-indigo-500 mx-auto mb-2" />
-                <div className="font-extrabold text-slate-800 dark:text-slate-100">
-                  {importFile ? importFile.name : 'Click to choose your .xlsx or .csv portfolio file'}
-                </div>
-                <div className="text-[11px] text-slate-400 mt-1">
-                  Automatically maps Ticker (NSE:), Name, Dropdown (Yes/No/Watchlist), Price as on analysed, and Analysis, and fetches live LTP &amp; 100-Day Charts!
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setShowImportModal(false)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-bold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={!importFile || importing}
-                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50"
-                >
-                  {importing ? 'Importing & Fetching Live LTP...' : 'Import Portfolio Sheet'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Direct Desktop Excel / CSV Import Input */}
+      <input
+        ref={importFileRef}
+        type="file"
+        accept=".xlsx,.csv"
+        onChange={handleDirectImportFile}
+        className="hidden"
+      />
     </div>
   );
 }
