@@ -1200,7 +1200,10 @@ export default function EquityResearchReportPage() {
         }`}
       >
         {/* 1. Header Bar: WISBEES INTELLIGENCE + WisBees Logo */}
-        <div className="flex items-center justify-between pb-3 border-b-2 border-slate-900 gap-2">
+        <div
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}
+          className="flex items-center justify-between pb-3 border-b-2 border-slate-900 gap-2"
+        >
           <div className="text-[11px] sm:text-[13px] font-black tracking-widest text-[#e67e22] uppercase">
             WISBEES INTELLIGENCE
           </div>
