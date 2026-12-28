@@ -2207,10 +2207,10 @@ export default function EquityResearchWorkPage() {
                 </div>
                 <div>
                   <h3 className="text-sm sm:text-base font-black text-slate-900 dark:text-white">
-                    Saved Research Reports Database
+                    Saved Research Reports
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Browse, load, and re-edit reports stored in the cloud database
+                    Browse, open, and edit your previously generated reports
                   </p>
                 </div>
               </div>
@@ -2245,7 +2245,7 @@ export default function EquityResearchWorkPage() {
               {loadingReports ? (
                 <div className="py-12 flex flex-col items-center justify-center text-slate-400">
                   <div className="w-6 h-6 border-2 border-violet-500 border-t-transparent rounded-full animate-spin mb-2"></div>
-                  <span className="text-xs font-semibold">Loading saved reports from database...</span>
+                  <span className="text-xs font-semibold">Loading saved reports...</span>
                 </div>
               ) : savedReports.length === 0 ? (
                 <div className="py-12 flex flex-col items-center justify-center text-center text-slate-400 space-y-2">
@@ -2325,7 +2325,7 @@ export default function EquityResearchWorkPage() {
                           type="button"
                           onClick={(e) => handleDeleteSavedReport(rep.id, rep.company_name, e)}
                           className="p-1.5 text-slate-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl transition cursor-pointer"
-                          title="Delete from database"
+                          title="Delete report"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -2339,7 +2339,7 @@ export default function EquityResearchWorkPage() {
             {/* Modal Footer */}
             <div className="p-3 sm:p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-800/50 flex items-center justify-between">
               <span className="text-[11px] text-slate-400">
-                {savedReports.length} report{savedReports.length === 1 ? '' : 's'} stored in database
+                {savedReports.length} report{savedReports.length === 1 ? '' : 's'} saved
               </span>
               <button
                 type="button"
