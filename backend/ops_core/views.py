@@ -6715,10 +6715,13 @@ def api_equity_report_save(request):
 
     creator_name = (user.name or user.email) if user else (data.get('userName') or 'WisBees Analyst')
 
+    report = None
     if report_id:
-        report = EquityResearchReport.objects.filter(pk=report_id, is_archived=False).first()
-        if not report:
-            return JsonResponse({'error': 'Report not found to update.'}, status=404)
+        candidate = EquityResearchReport.objects.filter(pk=report_id, is_archived=False).first()
+        if candidate and candidate.symbol.upper() == symbol.upper():
+            report = candidate
+
+    if report:
         report.symbol = symbol
         report.company_name = company_name
         report.sector = sector

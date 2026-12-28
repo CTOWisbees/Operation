@@ -274,8 +274,11 @@ export default function EquityResearchWorkPage() {
 
   // ── Database Saved Reports & History State ──
   const [currentReportId, setCurrentReportId] = useState<number | null>(() => {
-    const d = getInitialReportData();
-    return d?.reportId ? Number(d.reportId) : null;
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('id')) return Number(params.get('id'));
+    }
+    return null;
   });
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [savedReports, setSavedReports] = useState<any[]>([]);
