@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Briefcase,
   RefreshCw,
@@ -525,7 +526,8 @@ export default function PortfolioDataManagementPage() {
         <div className="fixed top-6 right-6 z-50 flex items-center gap-2 px-4 py-3 bg-slate-900 text-white rounded-2xl shadow-2xl border border-slate-700 text-xs font-bold">
           <Sparkles className="w-4 h-4 text-amber-400" />
           <span>{toast}</span>
-        </div>
+        </div>,
+        document.body
       )}
 
       <EquityResearchTabs />
@@ -918,8 +920,8 @@ export default function PortfolioDataManagementPage() {
       </div>
 
       {/* Add Stock Modal */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+      {showAddModal && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-xl w-full p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
               <div className="flex items-center gap-2">
@@ -1092,7 +1094,8 @@ export default function PortfolioDataManagementPage() {
               </div>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Custom Columns Modal */}
@@ -1163,7 +1166,8 @@ export default function PortfolioDataManagementPage() {
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Direct Desktop Excel / CSV Import Input */}
