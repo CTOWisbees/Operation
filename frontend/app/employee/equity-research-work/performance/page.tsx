@@ -620,16 +620,6 @@ export default function StockPerformanceTrackerPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            onClick={handleSyncFromReports}
-            disabled={syncingReports}
-            title="Pull stock prices on analysis date from saved equity research reports"
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl hover:bg-amber-100 transition cursor-pointer disabled:opacity-50"
-          >
-            <Database className={`w-3.5 h-3.5 ${syncingReports ? 'animate-pulse' : ''}`} />
-            <span>{syncingReports ? 'Syncing Reports...' : 'Pull Report Prices'}</span>
-          </button>
           <input
             ref={directImportRef}
             type="file"
