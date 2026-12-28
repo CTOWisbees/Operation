@@ -341,15 +341,6 @@ export default function SavedReportsHubPage() {
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={handleSyncAllToTracker}
-            disabled={syncingTracker}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 transition cursor-pointer disabled:opacity-50"
-          >
-            <TrendingUp className={`w-3.5 h-3.5 ${syncingTracker ? 'animate-pulse' : ''}`} />
-            <span>{syncingTracker ? 'Syncing...' : 'Sync Prices to Return Tracker'}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setShowUploadModal(true)}
             className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 shadow-sm transition cursor-pointer"
           >
