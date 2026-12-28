@@ -981,17 +981,12 @@ export default function EquityResearchReportPage() {
             box-shadow: none !important;
           }
 
-          /* 5. A4 Page Dimensions: 4-side margins on EVERY page + suppress browser print headers/footers */
+          /* 5. A4 Page Dimensions: margin 0 forces browsers to omit date/title/URL headers & footers;
+             4-side margins on EVERY page are provided by the print-page-shell thead/tfoot/td spacers */
           @page {
             size: A4 portrait;
-            margin: 12mm 14mm;
+            margin: 0;
             background: #ffffff !important;
-            @top-left { content: none; }
-            @top-center { content: none; }
-            @top-right { content: none; }
-            @bottom-left { content: none; }
-            @bottom-center { content: none; }
-            @bottom-right { content: none; }
           }
 
           /* 6. Page Breaks and Orphan Prevention */
@@ -1183,7 +1178,21 @@ export default function EquityResearchReportPage() {
         </div>
       </div>
 
-      {/* ── Dossier Paper Document ── */}
+      {/* ── Dossier Paper Document (wrapped in print table shell for repeating 4-side page margins) ── */}
+      <table className="w-full block print:table border-collapse">
+        <thead className="hidden print:table-header-group">
+          <tr>
+            <td className="h-[12mm] p-0 border-none" />
+          </tr>
+        </thead>
+        <tfoot className="hidden print:table-footer-group">
+          <tr>
+            <td className="h-[12mm] p-0 border-none" />
+          </tr>
+        </tfoot>
+        <tbody className="block print:table-row-group">
+          <tr className="block print:table-row">
+            <td className="block print:table-cell p-0 print:px-[14mm] border-none align-top">
       <div
         ref={dossierRef}
         id="equity-research-dossier-paper"
@@ -1763,6 +1772,10 @@ export default function EquityResearchReportPage() {
         </div>
 
       </div>
+            </td>
+          </tr>
+        </tbody>
+      </table>
 
       {/* Floating Success Toast */}
       {successToast && (
