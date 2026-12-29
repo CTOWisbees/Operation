@@ -2933,7 +2933,34 @@ def api_ia_search_stocks(request):
             results.append(s)
             seen_symbols.add(s['symbol'].upper())
 
-    # 2. Live Yahoo Finance search query with SSL & headers
+    # 2. EODHD search API (if EODHD_API_KEY configured)
+    eodhd_key = os.environ.get('EODHD_API_KEY', '').strip()
+    if eodhd_key and len(results) < 8:
+        try:
+            eod_url = f"https://eodhd.com/api/search/{urllib.parse.quote(q)}?api_token={eodhd_key}&fmt=json"
+            with urllib.request.urlopen(eod_url, timeout=3.5) as resp:
+                items = json.loads(resp.read().decode('utf-8'))
+                if isinstance(items, list):
+                    for item in items:
+                        code = (item.get('Code') or '').strip().upper()
+                        exch = (item.get('Exchange') or '').strip().upper()
+                        if not code:
+                            continue
+                        sym = f"{code}.NS" if exch == 'NSE' else (f"{code}.BO" if exch == 'BSE' else (code if exch == 'US' else f"{code}.{exch}"))
+                        if sym in seen_symbols:
+                            continue
+                        results.append({
+                            'symbol': sym,
+                            'name': item.get('Name') or sym,
+                            'sector': item.get('Type') or 'Equities',
+                        })
+                        seen_symbols.add(sym)
+                        if len(results) >= 12:
+                            break
+        except Exception:
+            pass
+
+    # 3. Live Yahoo Finance search query with SSL & headers
     if len(results) < 8:
         try:
             import ssl
@@ -5487,8 +5514,39 @@ def api_tracker_export(request):
 # STOCK RECOMMENDATION PERFORMANCE & RETURNS CALCULATOR APIS
 # ─────────────────────────────────────────────────────────────
 
+def _to_eodhd_symbol(sym: str) -> str:
+    s = _format_ticker_symbol(sym).upper()
+    if s.endswith('.NS'):
+        return s[:-3] + '.NSE'
+    if s.endswith('.BO'):
+        return s[:-3] + '.BSE'
+    if '.' not in s:
+        return s + '.US'
+    return s
+
+
+def _eodhd_fetch_live_price(symbol: str) -> float:
+    key = os.environ.get('EODHD_API_KEY', '').strip()
+    if not key:
+        return 0.0
+    eod_sym = _to_eodhd_symbol(symbol)
+    try:
+        url = f"https://eodhd.com/api/real-time/{urllib.parse.quote(eod_sym)}?api_token={key}&fmt=json"
+        with urllib.request.urlopen(url, timeout=4) as resp:
+            data = json.loads(resp.read().decode('utf-8'))
+            p = _safe_float(data.get('close') if str(data.get('close')) != 'NA' else data.get('previousClose'))
+            if p > 0:
+                return round(p, 2)
+    except Exception:
+        pass
+    return 0.0
+
+
 def _fetch_stock_live_price(symbol: str) -> float:
-    """Fetch live or last close price for a stock ticker."""
+    """Fetch live or last close price for a stock ticker (EODHD primary, Yahoo Finance fallback)."""
+    eod_p = _eodhd_fetch_live_price(symbol)
+    if eod_p > 0:
+        return eod_p
     sym = _format_ticker_symbol(symbol)
     try:
         import yfinance as yf
