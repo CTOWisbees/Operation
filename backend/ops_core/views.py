@@ -6899,36 +6899,135 @@ def api_equity_reports_bulk_import(request):
                 except Exception:
                     continue
             else:
-                # PDF or document report archive
-                base_guess = explicit_symbol or explicit_company or re.sub(r'[_\-\.]+', ' ', fname.rsplit('.', 1)[0]).strip()
+                # PDF or document report archive — auto-extract all fields from PDF content!
+                pdf_text = ''
+                try:
+                    from pypdf import PdfReader
+                    reader = PdfReader(io.BytesIO(raw_bytes))
+                    for pg in reader.pages:
+                        pdf_text += (pg.extract_text() or '') + '\n'
+                except Exception:
+                    pass
+
+                extracted_co = explicit_company
+                extracted_sym = explicit_symbol
+                extracted_sec = default_sector
+                extracted_cmp = default_price
+                extracted_tgt = default_target
+                extracted_rec = default_rec
+                extracted_dt = default_date
+                bo_txt, vt_txt, ta_txt = '', '', ''
+
+                if pdf_text.strip():
+                    m_t = re.search(r'TICKER:\s*([A-Z0-9.\-]+)', pdf_text, re.IGNORECASE)
+                    if m_t and not extracted_sym:
+                        extracted_sym = m_t.group(1).strip().upper()
+                    m_s = re.search(r'SECTOR:\s*([^•\n]+)', pdf_text, re.IGNORECASE)
+                    if m_s and extracted_sec == 'Equities & Advisory':
+                        extracted_sec = m_s.group(1).strip()
+                    m_cmp = re.search(r'Current Market Price(?:\s*\(CMP\))?\s*₹?\s*([\d,]+(?:\.\d+)?)', pdf_text, re.IGNORECASE)
+                    if m_cmp and extracted_cmp <= 0:
+                        extracted_cmp = _clean_num(m_cmp.group(1))
+                    m_tgt = re.search(r'Target (?:Price|Evaluation)\s*₹?\s*([\d,]+(?:\.\d+)?)', pdf_text, re.IGNORECASE)
+                    if m_tgt and extracted_tgt <= 0:
+                        extracted_tgt = _clean_num(m_tgt.group(1))
+                    m_dt = re.search(r'Price As On\s*(\d{4}-\d{2}-\d{2}|\d{2}[-/]\d{2}[-/]\d{4})', pdf_text, re.IGNORECASE)
+                    if m_dt:
+                        extracted_dt = _parse_date_flexible(m_dt.group(1), default=extracted_dt)
+                    m_rec = re.search(r'Action Recommendation\s*(Buy|Accumulate|Hold|Sell|Reduce)', pdf_text, re.IGNORECASE)
+                    if m_rec:
+                        extracted_rec = m_rec.group(1).title()
+
+                    # Use Groq fallback if key fields still missing
+                    if (extracted_cmp <= 0 or not extracted_co) and os.environ.get('GROQ_API_KEY'):
+                        try:
+                            from groq import Groq
+                            gc = Groq(api_key=os.environ.get('GROQ_API_KEY'))
+                            resp_g = gc.chat.completions.create(
+                                model='llama-3.3-70b-versatile',
+                                messages=[{'role': 'user', 'content': (
+                                    'Extract equity research report fields from this text as JSON with keys: '
+                                    'company_name, symbol, sector, current_price, target_price, recommendation, analysis_date (YYYY-MM-DD), '
+                                    'business_overview, valuation_thesis, technical_analysis. Return ONLY valid JSON.\n\n' + pdf_text[:9000]
+                                )}],
+                                temperature=0.1,
+                            )
+                            rj = re.sub(r'^```json\s*|\s*```$', '', resp_g.choices[0].message.content.strip())
+                            gd = json.loads(rj)
+                            if isinstance(gd, dict):
+                                extracted_co = extracted_co or str(gd.get('company_name') or '').strip()
+                                extracted_sym = extracted_sym or str(gd.get('symbol') or '').strip().upper()
+                                if gd.get('sector') and extracted_sec == 'Equities & Advisory':
+                                    extracted_sec = str(gd.get('sector')).strip()
+                                if extracted_cmp <= 0:
+                                    extracted_cmp = _clean_num(gd.get('current_price'))
+                                if extracted_tgt <= 0:
+                                    extracted_tgt = _clean_num(gd.get('target_price'))
+                                if gd.get('recommendation'):
+                                    extracted_rec = str(gd.get('recommendation')).strip().title()
+                                if gd.get('analysis_date'):
+                                    extracted_dt = _parse_date_flexible(gd.get('analysis_date'), default=extracted_dt)
+                                bo_txt = str(gd.get('business_overview') or '')
+                                vt_txt = str(gd.get('valuation_thesis') or '')
+                                ta_txt = str(gd.get('technical_analysis') or '')
+                        except Exception:
+                            pass
+
+                base_guess = extracted_sym or extracted_co or re.sub(r'[_\-\.]+', ' ', fname.rsplit('.', 1)[0]).strip()
                 base_guess = re.sub(r'\b(wisbees|research|report|equity|dossier|final)\b', '', base_guess, flags=re.IGNORECASE).strip() or fname.rsplit('.', 1)[0]
                 sym, resolved_co, resolved_sec = _resolve_stock_ticker_smart(base_guess)
-                co = explicit_company or resolved_co or base_guess
+                co = extracted_co or resolved_co or base_guess
+                final_sec = extracted_sec if extracted_sec != 'Equities & Advisory' else (resolved_sec or 'Equities & Advisory')
                 b64_str = f"data:{f.content_type or 'application/pdf'};base64,{base64.b64encode(raw_bytes).decode('ascii')}"
                 rep = EquityResearchReport.objects.create(
                     created_by=user,
                     created_by_name=creator_name,
                     department=dept,
-                    analysis_date=default_date,
+                    analysis_date=extracted_dt,
                     symbol=sym,
                     company_name=co,
-                    sector=default_sector if default_sector != 'Equities & Advisory' else (resolved_sec or 'Equities & Advisory'),
-                    current_price=default_price if default_price > 0 else None,
-                    target_price=default_target if default_target > 0 else None,
-                    recommendation=default_rec,
+                    sector=final_sec,
+                    current_price=extracted_cmp if extracted_cmp > 0 else None,
+                    target_price=extracted_tgt if extracted_tgt > 0 else None,
+                    recommendation=extracted_rec,
                     source_type='uploaded_pdf',
                     attached_file_name=fname,
                     attached_file_base64=b64_str,
                     report_data={
                         'stockQuery': sym,
                         'companyName': co,
-                        'currentPrice': str(default_price) if default_price > 0 else '',
-                        'targetPrice': str(default_target) if default_target > 0 else '',
-                        'priceAsOn': default_date.strftime('%Y-%m-%d') if default_date else '',
-                        'recommendation': default_rec,
+                        'industrySector': final_sec,
+                        'currentPrice': str(extracted_cmp) if extracted_cmp > 0 else '',
+                        'targetPrice': str(extracted_tgt) if extracted_tgt > 0 else '',
+                        'priceAsOn': extracted_dt.strftime('%Y-%m-%d') if extracted_dt else '',
+                        'recommendation': extracted_rec,
+                        'businessOverview': bo_txt,
+                        'valuationThesis': vt_txt,
+                        'technicalAnalysis': ta_txt,
                         'attachedFileName': fname,
                     }
                 )
+                if extracted_cmp and extracted_cmp > 0:
+                    try:
+                        StockRecommendation.objects.create(
+                            symbol=sym,
+                            company_name=co,
+                            sector=final_sec,
+                            department=dept,
+                            client_name='',
+                            recommendation_type=extracted_rec or 'Buy',
+                            recommendation_date=extracted_dt,
+                            recommended_price=extracted_cmp,
+                            current_price=extracted_cmp,
+                            target_price=extracted_tgt if extracted_tgt > 0 else extracted_cmp,
+                            time_horizon='12 - 24 Months',
+                            status='Active',
+                            notes='',
+                            created_by=user,
+                            source_report=rep,
+                        )
+                    except Exception:
+                        pass
                 saved_reports.append(_serialize_report_summary(rep))
     else:
         body = parse_request_json(request)

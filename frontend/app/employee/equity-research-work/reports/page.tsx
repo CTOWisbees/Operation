@@ -72,6 +72,36 @@ export default function SavedReportsHubPage() {
   const [pasteText, setPasteText] = useState('');
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const directReportFileRef = useRef<HTMLInputElement>(null);
+
+  const handleDirectReportUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const list = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (list.length === 0) return;
+    try {
+      setUploading(true);
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const fd = new FormData();
+      list.forEach((f) => fd.append('files', f));
+      const res = await fetch(`${baseUrl}/ia/reports/bulk-import`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        showToastMsg(data.message || `Auto-extracted & saved ${data.created_count} report(s) to database!`);
+        fetchReports();
+      } else {
+        showToastMsg(data.error || 'Failed to upload report(s).');
+      }
+    } catch {
+      showToastMsg('Error uploading report(s).');
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const showToastMsg = (msg: string) => {
     setToast(msg);
@@ -339,13 +369,22 @@ export default function SavedReportsHubPage() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <input
+            ref={directReportFileRef}
+            type="file"
+            multiple
+            accept=".pdf,.json"
+            onChange={handleDirectReportUpload}
+            className="hidden"
+          />
           <button
             type="button"
-            onClick={() => setShowUploadModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 shadow-sm transition cursor-pointer"
+            onClick={() => directReportFileRef.current?.click()}
+            disabled={uploading}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 shadow-sm transition cursor-pointer disabled:opacity-50"
           >
             <UploadCloud className="w-3.5 h-3.5" />
-            <span>Upload Past Reports</span>
+            <span>{uploading ? 'Auto-Extracting & Saving...' : 'Upload Report (PDF / JSON)'}</span>
           </button>
           <Link
             href="/employee/equity-research-work"
