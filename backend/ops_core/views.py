@@ -3116,7 +3116,9 @@ def api_ia_fetch_stock_data(request):
         if not query:
             return JsonResponse({'error': 'Stock symbol or company name is required'}, status=400)
 
-        sym = _format_ticker_symbol(query)
+        sym, _, _ = _resolve_stock_ticker_smart(query)
+        if not sym:
+            sym = _format_ticker_symbol(query)
 
         # 1. Safely attempt yfinance (if installed & available)
         info = {}
@@ -3165,7 +3167,13 @@ def api_ia_fetch_stock_data(request):
             current_price = _safe_float(chart_meta.get('regularMarketPrice') or chart_meta.get('chartPreviousClose'))
 
         if current_price <= 0:
-            current_price = 450.00
+            current_price = _eodhd_fetch_live_price(sym)
+
+        if current_price <= 0:
+            return JsonResponse({
+                'success': False,
+                'error': f"Real market data not found for '{query}'. Please select a valid stock from the dropdown.",
+            }, status=404)
 
         # Market Cap (Cr) Calculation with 100% accuracy — Never fake 150000.00
         fast_mcap = 0.0
@@ -3197,28 +3205,22 @@ def api_ia_fetch_stock_data(request):
             if shares > 0 and current_price > 0:
                 market_cap_cr = round((shares * current_price) / 10000000, 2)
             else:
-                market_cap_cr = round(current_price * 15.5, 2)
+                market_cap_cr = 0.0
 
         try:
             pe_ratio = round(_safe_float(info.get('trailingPE') or info.get('forwardPE')), 2) if info else 0.0
         except Exception:
             pe_ratio = 0.0
-        if pe_ratio <= 0:
-            pe_ratio = 21.40
 
         try:
             roe = round(_safe_float(info.get('returnOnEquity')) * 100, 2) if info else 0.0
         except Exception:
             roe = 0.0
-        if roe <= 0:
-            roe = 18.20
 
         try:
             opm = round(_safe_float(info.get('operatingMargins')) * 100, 2) if info else 0.0
         except Exception:
             opm = 0.0
-        if opm <= 0:
-            opm = 19.50
 
         try:
             ev_ebitda = round(_safe_float(info.get('enterpriseToEbitda')), 2) if info else 0.0
