@@ -850,7 +850,7 @@ export default function EquityResearchReportPage() {
 
   return (
     <div className="w-full pb-16 print:pb-0 font-sans">
-      <div className="max-w-4xl mx-auto mb-4 print:hidden">
+      <div className="w-full mb-4 print:hidden">
         <EquityResearchTabs />
       </div>
       
