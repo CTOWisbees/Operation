@@ -158,14 +158,17 @@ export default function StockPerformanceTrackerPage() {
     recipient_emails: string;
     notify_ia_users: boolean;
     ia_team_emails: string[];
+    effective_recipients: string[];
     last_checked_at: string | null;
   }>({
     thresholds: [10, 15, 20, 25],
     recipient_emails: '',
     notify_ia_users: true,
     ia_team_emails: [],
+    effective_recipients: [],
     last_checked_at: null,
   });
+  const [newRecipientEmail, setNewRecipientEmail] = useState('');
   const [savingAlertConfig, setSavingAlertConfig] = useState(false);
   const [reviewingAlertId, setReviewingAlertId] = useState<number | null>(null);
   const [reviewDraftStatus, setReviewDraftStatus] = useState<string>('Reviewed');
@@ -198,6 +201,7 @@ export default function StockPerformanceTrackerPage() {
           recipient_emails: data.recipient_emails || '',
           notify_ia_users: Boolean(data.notify_ia_users),
           ia_team_emails: data.ia_team_emails || [],
+          effective_recipients: data.effective_recipients || data.ia_team_emails || [],
           last_checked_at: data.last_checked_at || null,
         });
       }
@@ -243,8 +247,8 @@ export default function StockPerformanceTrackerPage() {
           'X-User-Auth': token || '',
         },
         body: JSON.stringify({
-          recipient_emails: alertConfig.recipient_emails,
-          notify_ia_users: alertConfig.notify_ia_users,
+          recipients: alertConfig.effective_recipients,
+          notify_ia_users: false,
           thresholds: alertConfig.thresholds,
         }),
       });
@@ -2143,29 +2147,92 @@ export default function StockPerformanceTrackerPage() {
               </button>
             </div>
             <form onSubmit={handleSaveAlertConfig} className="space-y-4 text-xs">
-              <label className="flex items-center gap-2 font-bold cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={alertConfig.notify_ia_users}
-                  onChange={(e) => setAlertConfig({ ...alertConfig, notify_ia_users: e.target.checked })}
-                />
-                <span>Automatically email all IA-assigned users ({alertConfig.ia_team_emails.length} users)</span>
-              </label>
-              {alertConfig.ia_team_emails.length > 0 && (
-                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500 break-words">
-                  IA Team: {alertConfig.ia_team_emails.join(', ')}
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-700 dark:text-slate-200">
+                  Active Email Recipients ({alertConfig.effective_recipients.length})
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const merged = Array.from(new Set([...alertConfig.effective_recipients, ...alertConfig.ia_team_emails]));
+                      setAlertConfig({ ...alertConfig, effective_recipients: merged });
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-[11px] font-bold cursor-pointer"
+                  >
+                    + Load IA Team
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAlertConfig({ ...alertConfig, effective_recipients: [] })}
+                    className="px-2.5 py-1 rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 text-[11px] font-bold cursor-pointer"
+                  >
+                    Clear All
+                  </button>
                 </div>
-              )}
-              <div>
-                <label className="block font-bold mb-1">Additional Recipients (Research / Admin / Compliance, comma-separated)</label>
-                <textarea
-                  rows={2}
-                  value={alertConfig.recipient_emails}
-                  onChange={(e) => setAlertConfig({ ...alertConfig, recipient_emails: e.target.value })}
-                  placeholder="compliance@wisbees.com, admin@wisbees.com"
-                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
-                />
               </div>
+
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newRecipientEmail}
+                  onChange={(e) => setNewRecipientEmail(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const parts = newRecipientEmail.split(/[,;]+/).map((s) => s.trim().toLowerCase()).filter((s) => s.includes('@'));
+                      if (parts.length > 0) {
+                        setAlertConfig({ ...alertConfig, effective_recipients: Array.from(new Set([...alertConfig.effective_recipients, ...parts])) });
+                        setNewRecipientEmail('');
+                      }
+                    }
+                  }}
+                  placeholder="Enter email(s) to add (comma-separated)..."
+                  className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const parts = newRecipientEmail.split(/[,;]+/).map((s) => s.trim().toLowerCase()).filter((s) => s.includes('@'));
+                    if (parts.length > 0) {
+                      setAlertConfig({ ...alertConfig, effective_recipients: Array.from(new Set([...alertConfig.effective_recipients, ...parts])) });
+                      setNewRecipientEmail('');
+                    }
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-bold cursor-pointer"
+                >
+                  Add
+                </button>
+              </div>
+
+              <div className="max-h-52 overflow-y-auto p-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 flex flex-wrap gap-1.5">
+                {alertConfig.effective_recipients.length === 0 ? (
+                  <span className="text-slate-400 text-[11px]">No recipients selected. Add email(s) above or click &quot;+ Load IA Team&quot;.</span>
+                ) : (
+                  alertConfig.effective_recipients.map((em) => (
+                    <span
+                      key={em}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold"
+                    >
+                      <span>{em}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAlertConfig({
+                            ...alertConfig,
+                            effective_recipients: alertConfig.effective_recipients.filter((x) => x !== em),
+                          })
+                        }
+                        className="text-slate-400 hover:text-red-500 font-black cursor-pointer"
+                        title={`Remove ${em}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+
               <div className="text-[11px] text-slate-500">
                 Active Decline Thresholds: <strong>{alertConfig.thresholds.map((t) => `-${t}%`).join(', ')}</strong>
               </div>

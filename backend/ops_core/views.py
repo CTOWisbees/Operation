@@ -7673,6 +7673,11 @@ def _get_or_create_alert_config():
 def _get_ia_alert_recipients(cfg):
     emails = []
     seen = set()
+    for raw in (cfg.recipient_emails or '').replace(';', ',').split(','):
+        em = raw.strip().lower()
+        if em and '@' in em and em not in seen:
+            seen.add(em)
+            emails.append(em)
     if cfg.notify_ia_users:
         for u in OperationUser.objects.filter(is_active=True).exclude(status='Inactive'):
             if _user_has_ia_access(u) and u.email:
@@ -7680,11 +7685,6 @@ def _get_ia_alert_recipients(cfg):
                 if em and em not in seen:
                     seen.add(em)
                     emails.append(em)
-    for raw in (cfg.recipient_emails or '').replace(';', ',').split(','):
-        em = raw.strip().lower()
-        if em and '@' in em and em not in seen:
-            seen.add(em)
-            emails.append(em)
     return emails
 
 
@@ -7822,10 +7822,21 @@ def api_ia_alert_config(request):
     cfg = _get_or_create_alert_config()
     if request.method == 'POST':
         data = parse_request_json(request)
-        if 'recipient_emails' in data:
-            cfg.recipient_emails = str(data.get('recipient_emails') or '').strip()
-        if 'notify_ia_users' in data:
-            cfg.notify_ia_users = bool(data.get('notify_ia_users'))
+        if 'recipients' in data and isinstance(data['recipients'], list):
+            cleaned = []
+            seen = set()
+            for r in data['recipients']:
+                em = str(r or '').strip().lower()
+                if em and '@' in em and em not in seen:
+                    seen.add(em)
+                    cleaned.append(em)
+            cfg.recipient_emails = ', '.join(cleaned)
+            cfg.notify_ia_users = bool(data.get('notify_ia_users', False))
+        else:
+            if 'recipient_emails' in data:
+                cfg.recipient_emails = str(data.get('recipient_emails') or '').strip()
+            if 'notify_ia_users' in data:
+                cfg.notify_ia_users = bool(data.get('notify_ia_users'))
         if 'thresholds' in data and isinstance(data['thresholds'], list):
             cfg.thresholds = sorted(set(int(x) for x in data['thresholds'] if int(x) > 0))
         cfg.save()
