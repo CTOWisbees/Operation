@@ -66,7 +66,7 @@ export function EquityResearchTabs({ rightSlot }: EquityResearchTabsProps) {
 
   return (
     <div className="space-y-3 print:hidden">
-      <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 bg-slate-100/90 dark:bg-slate-800/90 backdrop-blur-md rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs">
+      <div className="flex items-center flex-wrap gap-1.5 p-1.5 bg-slate-100/90 dark:bg-slate-800/90 backdrop-blur-md rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xs">
         {tabs.map((tab) => {
           const active = pathname === tab.href;
           const Icon = tab.icon;
