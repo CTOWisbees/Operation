@@ -2870,6 +2870,41 @@ def _resolve_stock_ticker_smart(query: str) -> tuple:
     except Exception:
         pass
 
+    # Try EODHD search if available
+    eodhd_key = os.environ.get('EODHD_API_KEY', '').strip()
+    if eodhd_key:
+        try:
+            eod_url = f"https://eodhd.com/api/search/{urllib.parse.quote(clean)}?api_token={eodhd_key}&fmt=json"
+            with urllib.request.urlopen(eod_url, timeout=3.5) as resp:
+                items = json.loads(resp.read().decode('utf-8'))
+                if isinstance(items, list) and items:
+                    nse_item = next((it for it in items if str(it.get('Exchange', '')).upper() == 'NSE'), None)
+                    bse_item = next((it for it in items if str(it.get('Exchange', '')).upper() == 'BSE'), None)
+                    chosen_eod = nse_item or bse_item or items[0]
+                    code = str(chosen_eod.get('Code') or '').strip().upper()
+                    exch = str(chosen_eod.get('Exchange') or '').strip().upper()
+                    if code:
+                        e_sym = f"{code}.NS" if exch == 'NSE' else (f"{code}.BO" if exch == 'BSE' else (code if exch == 'US' else f"{code}.{exch}"))
+                        return (e_sym, chosen_eod.get('Name') or clean, chosen_eod.get('Type') or 'Equities')
+        except Exception:
+            pass
+
+    # AI validation fallback via Groq if still looks like a company name
+    if ' ' in clean and os.environ.get('GROQ_API_KEY'):
+        try:
+            from groq import Groq
+            gc = Groq(api_key=os.environ.get('GROQ_API_KEY'))
+            resp_g = gc.chat.completions.create(
+                model='llama-3.3-70b-versatile',
+                messages=[{'role': 'user', 'content': f"Return ONLY the exact Yahoo Finance / NSE ticker symbol (e.g. GRASIM.NS, INFY.NS, TCS.NS) for '{clean}'. Reply with ONLY the ticker symbol, nothing else."}],
+                temperature=0.0,
+            )
+            ai_sym = resp_g.choices[0].message.content.strip().split()[0].upper()
+            if ai_sym and len(ai_sym) <= 20 and ' ' not in ai_sym:
+                return (ai_sym, clean, 'Equities')
+        except Exception:
+            pass
+
     sym = _format_ticker_symbol(clean)
     return (sym, clean if ' ' in clean else _get_company_full_name(sym), 'Equities')
 
@@ -6763,7 +6798,13 @@ def api_equity_report_save(request):
     raw_symbol = (data.get('stockQuery') or data.get('ticker') or data.get('symbol') or '').strip().upper()
     company_name = (data.get('companyName') or data.get('company_name') or raw_symbol or 'Target Company').strip()
 
-    symbol = _format_ticker_symbol(raw_symbol) if raw_symbol else (company_name[:15].upper() or 'TARGET')
+    if raw_symbol and ' ' not in raw_symbol and '.' in raw_symbol:
+        symbol = raw_symbol
+    else:
+        resolved_sym, resolved_co, _ = _resolve_stock_ticker_smart(raw_symbol or company_name)
+        symbol = resolved_sym or (_format_ticker_symbol(raw_symbol) if raw_symbol else (company_name[:15].upper() or 'TARGET'))
+        if resolved_co and (not data.get('companyName') or company_name == raw_symbol):
+            company_name = resolved_co
     sector = (data.get('industrySector') or data.get('sector') or 'Equities & Advisory').strip()
     department = (data.get('department') or _get_user_ia_department(user)).strip()
     recommendation = (data.get('recommendation') or 'Buy').strip()

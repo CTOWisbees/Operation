@@ -288,10 +288,40 @@ export default function StockPerformanceTrackerPage() {
     } catch {}
   };
 
+  const autoRefreshedRef = useRef(false);
+
   useEffect(() => {
     fetchAlerts('All');
     fetchAlertConfig();
   }, []);
+
+  useEffect(() => {
+    if (autoRefreshedRef.current || loading || recommendations.length === 0) return;
+    autoRefreshedRef.current = true;
+    const fiveMinAgo = Date.now() - 5 * 60 * 1000;
+    const needsRefresh = recommendations.some((r) => {
+      if (r.status === 'Closed') return false;
+      if (!r.last_price_update) return true;
+      const t = Date.parse(r.last_price_update.replace(' ', 'T'));
+      return isNaN(t) || t < fiveMinAgo;
+    });
+    if (needsRefresh) {
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      fetch(`${baseUrl}/ia/alerts/run-check`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.success) {
+            fetchPerformanceData();
+            fetchAlerts();
+          }
+        })
+        .catch(() => {});
+    }
+  }, [loading, recommendations]);
 
   // ── Fetch Recommendations & Performance ──
   const fetchPerformanceData = async (dateOverride?: string) => {
