@@ -5544,10 +5544,15 @@ def _eodhd_fetch_live_price(symbol: str) -> float:
 
 def _fetch_stock_live_price(symbol: str) -> float:
     """Fetch live or last close price for a stock ticker (EODHD primary, Yahoo Finance fallback)."""
-    eod_p = _eodhd_fetch_live_price(symbol)
+    raw_clean = (symbol or '').strip()
+    if ' ' in raw_clean:
+        resolved_sym, _, _ = _resolve_stock_ticker_smart(raw_clean.replace('.NS', '').replace('.BO', '').strip())
+        if resolved_sym and ' ' not in resolved_sym:
+            raw_clean = resolved_sym
+    eod_p = _eodhd_fetch_live_price(raw_clean)
     if eod_p > 0:
         return eod_p
-    sym = _format_ticker_symbol(symbol)
+    sym = _format_ticker_symbol(raw_clean)
     try:
         import yfinance as yf
         ticker = yf.Ticker(sym)
@@ -6234,6 +6239,12 @@ def api_stock_recommendations_refresh_prices(request):
         return JsonResponse({'error': 'Access restricted to IA / Equity Research personnel and Admins.'}, status=403)
 
     tracked_recs = list(StockRecommendation.objects.exclude(status='Closed'))
+    for rec in tracked_recs:
+        if ' ' in (rec.symbol or ''):
+            res_sym, _, _ = _resolve_stock_ticker_smart(rec.symbol.replace('.NS', '').replace('.BO', '').strip())
+            if res_sym and ' ' not in res_sym:
+                rec.symbol = res_sym
+                rec.save(update_fields=['symbol'])
     price_map = _fetch_live_prices_parallel([r.symbol for r in tracked_recs])
     updated_count = 0
     now = timezone.now()
