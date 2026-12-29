@@ -401,6 +401,8 @@ export function Sidebar({ user, mobileOpen, setMobileOpen }: SidebarProps) {
                     { name: 'Generate Research Report', href: '/employee/equity-research-work', icon: BarChart2 },
                     { name: 'Saved Reports Hub', href: '/employee/equity-research-work/reports', icon: Database },
                     { name: 'Report Viewer', href: '/employee/equity-research-work/report', icon: FileSpreadsheet },
+                    { name: 'Client Folders', href: '/employee/equity-research-work/clients', icon: Briefcase },
+                    { name: 'Client Portfolio Report', href: '/employee/equity-research-work/portfolio-report', icon: FileSpreadsheet },
                   ].map((item) => {
                     const active = pathname === item.href;
                     const Icon = item.icon;

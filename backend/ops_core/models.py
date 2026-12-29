@@ -504,6 +504,8 @@ class StockRecommendation(models.Model):
     stop_loss = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, verbose_name="Stop Loss (₹)")
     time_horizon = models.CharField(max_length=50, default='3 Months', verbose_name="Time Horizon")
     current_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, verbose_name="Last Tracked Market Price")
+    five_session_close = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True, verbose_name="Close 5 Trading Sessions Ago")
+    weekly_change_pct = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True, verbose_name="Weekly Change (%)")
     last_price_update = models.DateTimeField(null=True, blank=True)
     status = models.CharField(max_length=30, choices=STATUS_CHOICES, default='Active')
     exit_price = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
@@ -645,5 +647,109 @@ class PointTransaction(models.Model):
 
     def __str__(self):
         return f"{self.user.name}: {self.points:+d} pts ({self.reason})"
+
+
+class PriceAlertConfig(models.Model):
+    """Configurable thresholds & recipient list for PORTSCAN 360 Price Alert System."""
+    thresholds = models.JSONField(default=list, blank=True, help_text="Decline thresholds in %, e.g. [10, 15, 20, 25]")
+    recipient_emails = models.TextField(blank=True, default='', help_text="Comma-separated additional recipient emails (Research/Admin/Compliance)")
+    notify_ia_users = models.BooleanField(default=True, help_text="Automatically send alerts to all IA-assigned users")
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Price Alert Config"
+        verbose_name_plural = "Price Alert Configs"
+
+    def get_thresholds(self):
+        return sorted(set(int(x) for x in (self.thresholds or [10, 15, 20, 25])))
+
+
+class StockPriceAlert(models.Model):
+    """Tracks threshold breach alerts (10/15/20/25%), email delivery, and review status."""
+    MEASURE_CHOICES = [
+        ('weekly', '5-Trading-Session Decline'),
+        ('recommendation', 'Decline Since Recommendation'),
+    ]
+    REVIEW_CHOICES = [
+        ('Pending', 'Pending'),
+        ('Reviewed', 'Reviewed'),
+        ('Action Taken', 'Action Taken'),
+        ('Closed', 'Closed'),
+    ]
+    recommendation = models.ForeignKey(StockRecommendation, on_delete=models.CASCADE, related_name='price_alerts')
+    symbol = models.CharField(max_length=50, db_index=True)
+    company_name = models.CharField(max_length=150)
+    reference_measure = models.CharField(max_length=25, choices=MEASURE_CHOICES, db_index=True)
+    threshold_pct = models.IntegerField(db_index=True)
+    trigger_pct = models.DecimalField(max_digits=8, decimal_places=2)
+    reference_price = models.DecimalField(max_digits=12, decimal_places=2)
+    latest_close = models.DecimalField(max_digits=12, decimal_places=2)
+    weekly_change_pct = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    return_since_rec_pct = models.DecimalField(max_digits=8, decimal_places=2, null=True, blank=True)
+    review_status = models.CharField(max_length=30, choices=REVIEW_CHOICES, default='Pending', db_index=True)
+    review_comments = models.TextField(blank=True, default='')
+    reviewed_by = models.ForeignKey(OperationUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='reviewed_price_alerts')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    email_sent = models.BooleanField(default=False)
+    email_recipients = models.TextField(blank=True, default='')
+    is_active_breach = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Stock Price Alert"
+        verbose_name_plural = "Stock Price Alerts"
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.symbol} -{self.threshold_pct}% ({self.reference_measure}) [{self.review_status}]"
+
+
+class ClientFolder(models.Model):
+    """Client folders in IA Module for storing client Portfolio Analysis reports & files."""
+    name = models.CharField(max_length=180, db_index=True)
+    client_email = models.EmailField(blank=True, default='')
+    client_code = models.CharField(max_length=80, blank=True, default='')
+    notes = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(OperationUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='client_folders')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Client Folder"
+        verbose_name_plural = "Client Folders"
+        ordering = ['-updated_at', 'name']
+
+    def __str__(self):
+        return self.name
+
+
+class ClientFolderFile(models.Model):
+    """Files & generated Portfolio Review Reports stored inside a ClientFolder."""
+    FILE_TYPE_CHOICES = [
+        ('portfolio_report', 'Portfolio Analysis Report'),
+        ('pdf', 'PDF Document'),
+        ('excel', 'Excel Spreadsheet'),
+        ('other', 'Other Document'),
+    ]
+    folder = models.ForeignKey(ClientFolder, on_delete=models.CASCADE, related_name='files')
+    file_name = models.CharField(max_length=255)
+    file_type = models.CharField(max_length=30, choices=FILE_TYPE_CHOICES, default='other')
+    mime_type = models.CharField(max_length=120, blank=True, default='application/octet-stream')
+    file_size = models.IntegerField(default=0)
+    file_base64 = models.TextField(blank=True, default='')
+    report_data = models.JSONField(null=True, blank=True)
+    uploaded_by = models.ForeignKey(OperationUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='client_files')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "Client Folder File"
+        verbose_name_plural = "Client Folder Files"
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f"{self.folder.name} / {self.file_name}"
+
 
 

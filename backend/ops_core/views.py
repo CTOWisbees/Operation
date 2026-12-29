@@ -46,6 +46,10 @@ from .models import (
     PortfolioStockEntry,
     Notification,
     PointTransaction,
+    PriceAlertConfig,
+    StockPriceAlert,
+    ClientFolder,
+    ClientFolderFile,
 )
 
 
@@ -5778,6 +5782,18 @@ def _compute_rec_metrics(rec, as_of_date=None):
         'stop_loss': float(rec.stop_loss) if rec.stop_loss else None,
         'time_horizon': rec.time_horizon,
         'current_price': eval_price,
+        'five_session_close': float(rec.five_session_close) if rec.five_session_close else None,
+        'weekly_change_pct': float(rec.weekly_change_pct) if rec.weekly_change_pct is not None else None,
+        'active_alerts': [
+            {
+                'id': a.id,
+                'reference_measure': a.reference_measure,
+                'threshold_pct': a.threshold_pct,
+                'trigger_pct': float(a.trigger_pct),
+                'review_status': a.review_status,
+            }
+            for a in rec.price_alerts.filter(is_active_breach=True).order_by('-threshold_pct')
+        ] if hasattr(rec, 'price_alerts') else [],
         'last_price_update': rec.last_price_update.strftime('%Y-%m-%d %H:%M') if rec.last_price_update else None,
         'status': status,
         'exit_price': float(rec.exit_price) if rec.exit_price else None,
@@ -7641,3 +7657,610 @@ def api_portfolio_export(request):
     response = HttpResponse(xlsx_bytes, content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     response['Content-Disposition'] = f'attachment; filename="Equity_Research_Portfolio_{today_str}.xlsx"'
     return response
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# PORTSCAN 360: STOCK PRICE MONITORING & EMAIL ALERT SYSTEM (10/15/20/25%)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _get_or_create_alert_config():
+    cfg = PriceAlertConfig.objects.first()
+    if not cfg:
+        cfg = PriceAlertConfig.objects.create(thresholds=[10, 15, 20, 25], notify_ia_users=True, recipient_emails='')
+    return cfg
+
+
+def _get_ia_alert_recipients(cfg):
+    emails = []
+    seen = set()
+    if cfg.notify_ia_users:
+        for u in OperationUser.objects.filter(is_active=True).exclude(status='Inactive'):
+            if _user_has_ia_access(u) and u.email:
+                em = u.email.strip().lower()
+                if em and em not in seen:
+                    seen.add(em)
+                    emails.append(em)
+    for raw in (cfg.recipient_emails or '').replace(';', ',').split(','):
+        em = raw.strip().lower()
+        if em and '@' in em and em not in seen:
+            seen.add(em)
+            emails.append(em)
+    return emails
+
+
+def _send_price_alert_email(alert: StockPriceAlert, recipients: list):
+    if not recipients:
+        return False
+    smtp_server = os.environ.get('SMTP_HOST') or getattr(settings, 'EMAIL_HOST', 'smtp.gmail.com')
+    smtp_port = int(os.environ.get('SMTP_PORT') or getattr(settings, 'EMAIL_PORT', 587))
+    smtp_user = os.environ.get('SMTP_USER') or getattr(settings, 'EMAIL_HOST_USER', '')
+    smtp_password = os.environ.get('SMTP_PASS') or getattr(settings, 'EMAIL_HOST_PASSWORD', '')
+    sender_name = os.environ.get('SENDER_NAME', 'WisBees PORTSCAN 360')
+
+    if not smtp_user or not smtp_password:
+        print(f"[Price Alert Email Skipped - SMTP Not Configured]: {alert.symbol}")
+        return False
+
+    rec = alert.recommendation
+    measure_label = 'Weekly (5 Trading Sessions)' if alert.reference_measure == 'weekly' else 'Since Original Recommendation'
+    dashboard_url = os.environ.get('FRONTEND_URL', 'https://ops.wisbees.com').rstrip('/') + '/employee/equity-research-work/performance'
+    subject = f"[PRICE ALERT -{alert.threshold_pct}%] {alert.company_name} ({alert.symbol}) — {measure_label}"
+
+    five_str = f"₹{float(rec.five_session_close):,.2f}" if rec.five_session_close else "N/A"
+    wk_str = f"{float(alert.weekly_change_pct):+.2f}%" if alert.weekly_change_pct is not None else "N/A"
+    ret_str = f"{float(alert.return_since_rec_pct):+.2f}%" if alert.return_since_rec_pct is not None else "N/A"
+    body_text = (
+        f"PORTSCAN 360 Price Decline Alert\n"
+        f"Company: {alert.company_name} ({alert.symbol})\n"
+        f"Recommendation Date: {rec.recommendation_date.strftime('%Y-%m-%d')}\n"
+        f"Original Recommended Price: INR {float(rec.recommended_price):,.2f}\n"
+        f"5-Session Prior Close: {five_str}\n"
+        f"Latest Closing Price: INR {float(alert.latest_close):,.2f}\n"
+        f"Weekly Change (5 Sessions): {wk_str}\n"
+        f"Return Since Recommendation: {ret_str}\n"
+        f"Threshold Breached: -{alert.threshold_pct}%\n"
+        f"Alert Category: {measure_label}\n"
+        f"Alert Time: {timezone.now().strftime('%Y-%m-%d %H:%M IST')}\n"
+        f"Dashboard: {dashboard_url}\n"
+    )
+    html_content = f"""
+    <html><body style="font-family:Arial,sans-serif;background:#f8fafc;padding:24px;color:#0f172a;">
+      <div style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:14px;border:1px solid #e2e8f0;overflow:hidden;">
+        <div style="background:#dc2626;color:#ffffff;padding:18px 24px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;">PORTSCAN 360 • PRICE DECLINE ALERT</div>
+          <h2 style="margin:6px 0 0;font-size:20px;">{alert.company_name} ({alert.symbol}) breached -{alert.threshold_pct}%</h2>
+        </div>
+        <div style="padding:20px 24px;">
+          <p style="margin:0 0 14px;font-size:13px;color:#475569;"><strong>Alert Category:</strong> {measure_label}</p>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <tr><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;color:#64748b;">Recommendation Date</td><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;font-weight:700;text-align:right;">{rec.recommendation_date.strftime('%Y-%m-%d')}</td></tr>
+            <tr><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;color:#64748b;">Original Recommended Price</td><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;font-weight:700;text-align:right;">₹{float(rec.recommended_price):,.2f}</td></tr>
+            <tr><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;color:#64748b;">5-Trading-Session Prior Close</td><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;font-weight:700;text-align:right;">{five_str}</td></tr>
+            <tr><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;color:#64748b;">Latest Closing Price</td><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;font-weight:700;text-align:right;">₹{float(alert.latest_close):,.2f}</td></tr>
+            <tr><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;color:#64748b;">Weekly Change (5 Sessions)</td><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;font-weight:700;text-align:right;color:#dc2626;">{wk_str}</td></tr>
+            <tr><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;color:#64748b;">Return Since Recommendation</td><td style="padding:7px 0;border-bottom:1px solid #f1f5f9;font-weight:700;text-align:right;color:#dc2626;">{ret_str}</td></tr>
+            <tr><td style="padding:7px 0;color:#64748b;">Threshold Breached</td><td style="padding:7px 0;font-weight:700;text-align:right;color:#dc2626;">-{alert.threshold_pct}%</td></tr>
+          </table>
+          <div style="margin-top:20px;text-align:center;">
+            <a href="{dashboard_url}" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;padding:11px 22px;border-radius:8px;font-weight:700;font-size:13px;">Review Alert in Operations Portal</a>
+          </div>
+        </div>
+      </div>
+    </body></html>
+    """
+    try:
+        msg = MIMEMultipart('alternative')
+        msg['From'] = f"{sender_name} <{smtp_user}>"
+        msg['To'] = ', '.join(recipients)
+        msg['Subject'] = subject
+        msg.attach(MIMEText(body_text, 'plain'))
+        msg.attach(MIMEText(html_content, 'html'))
+        with smtplib.SMTP(smtp_server, smtp_port, timeout=15) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_password)
+            server.sendmail(smtp_user, recipients, msg.as_string())
+        return True
+    except Exception as e:
+        print(f"[Price Alert Email Error]: {e}")
+        return False
+
+
+def _evaluate_price_alerts_for_rec(rec: StockRecommendation, latest_close: float, five_session_close, cfg: PriceAlertConfig, recipients: list):
+    if rec.status in ('Closed', 'Withdrawn') or rec.status != 'Active':
+        return []
+    thresholds = cfg.get_thresholds()
+    rec_price = float(rec.recommended_price or 0)
+    ret_pct = round(((latest_close - rec_price) / rec_price) * 100, 2) if rec_price > 0 else None
+    wk_pct = round(((latest_close - five_session_close) / five_session_close) * 100, 2) if (five_session_close and five_session_close > 0) else None
+
+    created_alerts = []
+    checks = []
+    if wk_pct is not None and five_session_close:
+        checks.append(('weekly', wk_pct, five_session_close))
+    if ret_pct is not None and rec_price > 0:
+        checks.append(('recommendation', ret_pct, rec_price))
+
+    for measure, pct_val, ref_price in checks:
+        for thr in thresholds:
+            active_existing = StockPriceAlert.objects.filter(
+                recommendation=rec, reference_measure=measure, threshold_pct=thr, is_active_breach=True
+            )
+            if pct_val <= -float(thr):
+                if not active_existing.exists():
+                    alert = StockPriceAlert.objects.create(
+                        recommendation=rec,
+                        symbol=rec.symbol,
+                        company_name=rec.company_name,
+                        reference_measure=measure,
+                        threshold_pct=thr,
+                        trigger_pct=pct_val,
+                        reference_price=ref_price,
+                        latest_close=latest_close,
+                        weekly_change_pct=wk_pct,
+                        return_since_rec_pct=ret_pct,
+                        review_status='Pending',
+                        is_active_breach=True,
+                    )
+                    sent = _send_price_alert_email(alert, recipients)
+                    alert.email_sent = sent
+                    alert.email_recipients = ', '.join(recipients)
+                    alert.save(update_fields=['email_sent', 'email_recipients'])
+                    created_alerts.append(alert)
+            else:
+                if active_existing.exists():
+                    active_existing.update(is_active_breach=False)
+    return created_alerts
+
+
+@csrf_exempt
+def api_ia_alert_config(request):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    cfg = _get_or_create_alert_config()
+    if request.method == 'POST':
+        data = parse_request_json(request)
+        if 'recipient_emails' in data:
+            cfg.recipient_emails = str(data.get('recipient_emails') or '').strip()
+        if 'notify_ia_users' in data:
+            cfg.notify_ia_users = bool(data.get('notify_ia_users'))
+        if 'thresholds' in data and isinstance(data['thresholds'], list):
+            cfg.thresholds = sorted(set(int(x) for x in data['thresholds'] if int(x) > 0))
+        cfg.save()
+    ia_emails = [
+        u.email for u in OperationUser.objects.filter(is_active=True).exclude(status='Inactive')
+        if _user_has_ia_access(u) and u.email
+    ]
+    return JsonResponse({
+        'success': True,
+        'thresholds': cfg.get_thresholds(),
+        'recipient_emails': cfg.recipient_emails,
+        'notify_ia_users': cfg.notify_ia_users,
+        'ia_team_emails': ia_emails,
+        'effective_recipients': _get_ia_alert_recipients(cfg),
+        'last_checked_at': cfg.last_checked_at.strftime('%Y-%m-%d %H:%M') if cfg.last_checked_at else None,
+    })
+
+
+@csrf_exempt
+@require_POST
+def api_ia_alerts_run_check(request):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+
+    cfg = _get_or_create_alert_config()
+    recipients = _get_ia_alert_recipients(cfg)
+    active_recs = list(StockRecommendation.objects.filter(status='Active'))
+    new_alerts_count = 0
+    checked_count = 0
+
+    def _fetch_hist(rec_obj):
+        try:
+            import yfinance as yf
+            sym = _format_ticker_symbol(rec_obj.symbol)
+            hist = yf.Ticker(sym).history(period='1mo', auto_adjust=True)
+            if hist is not None and not hist.empty and 'Close' in hist.columns:
+                closes = [float(x) for x in hist['Close'].dropna().tolist()]
+                if closes:
+                    latest = round(closes[-1], 2)
+                    five_ago = round(closes[-6], 2) if len(closes) >= 6 else round(closes[0], 2)
+                    return rec_obj.id, latest, five_ago
+        except Exception:
+            pass
+        return rec_obj.id, None, None
+
+    results_map = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        for rid, latest, five_ago in ex.map(_fetch_hist, active_recs):
+            if latest is not None:
+                results_map[rid] = (latest, five_ago)
+
+    now = timezone.now()
+    for rec in active_recs:
+        if rec.id not in results_map:
+            continue
+        latest, five_ago = results_map[rec.id]
+        wk_pct = round(((latest - five_ago) / five_ago) * 100, 2) if five_ago and five_ago > 0 else None
+        rec.current_price = latest
+        rec.five_session_close = five_ago
+        rec.weekly_change_pct = wk_pct
+        rec.last_price_update = now
+        rec.save(update_fields=['current_price', 'five_session_close', 'weekly_change_pct', 'last_price_update'])
+        checked_count += 1
+        created = _evaluate_price_alerts_for_rec(rec, latest, five_ago, cfg, recipients)
+        new_alerts_count += len(created)
+
+    cfg.last_checked_at = now
+    cfg.save(update_fields=['last_checked_at'])
+    ActivityLog.objects.create(user=user, action=f"Ran PORTSCAN 360 price alert check: {checked_count} active stocks checked, {new_alerts_count} new alerts triggered.")
+    return JsonResponse({
+        'success': True,
+        'checked_count': checked_count,
+        'new_alerts_count': new_alerts_count,
+        'recipients_count': len(recipients),
+        'last_checked_at': now.strftime('%Y-%m-%d %H:%M'),
+    })
+
+
+@csrf_exempt
+@require_GET
+def api_ia_alerts_list(request):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    status_filter = request.GET.get('review_status', '').strip()
+    qs = StockPriceAlert.objects.select_related('recommendation', 'reviewed_by').all()
+    if status_filter and status_filter != 'All':
+        qs = qs.filter(review_status=status_filter)
+    alerts = []
+    for a in qs[:200]:
+        alerts.append({
+            'id': a.id,
+            'recommendation_id': a.recommendation_id,
+            'symbol': a.symbol,
+            'company_name': a.company_name,
+            'reference_measure': a.reference_measure,
+            'reference_measure_label': 'Weekly (5 Trading Sessions)' if a.reference_measure == 'weekly' else 'Since Recommendation',
+            'threshold_pct': a.threshold_pct,
+            'trigger_pct': float(a.trigger_pct),
+            'reference_price': float(a.reference_price),
+            'latest_close': float(a.latest_close),
+            'weekly_change_pct': float(a.weekly_change_pct) if a.weekly_change_pct is not None else None,
+            'return_since_rec_pct': float(a.return_since_rec_pct) if a.return_since_rec_pct is not None else None,
+            'review_status': a.review_status,
+            'review_comments': a.review_comments,
+            'reviewed_by': a.reviewed_by.name if a.reviewed_by else None,
+            'reviewed_at': a.reviewed_at.strftime('%Y-%m-%d %H:%M') if a.reviewed_at else None,
+            'email_sent': a.email_sent,
+            'email_recipients': a.email_recipients,
+            'is_active_breach': a.is_active_breach,
+            'created_at': a.created_at.strftime('%Y-%m-%d %H:%M'),
+        })
+    return JsonResponse({'alerts': alerts})
+
+
+@csrf_exempt
+@require_POST
+def api_ia_alert_review(request, pk):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    alert = get_object_or_404(StockPriceAlert, pk=pk)
+    data = parse_request_json(request)
+    new_status = data.get('review_status', alert.review_status)
+    if new_status in ('Pending', 'Reviewed', 'Action Taken', 'Closed'):
+        alert.review_status = new_status
+    if 'review_comments' in data:
+        alert.review_comments = str(data.get('review_comments') or '').strip()
+    alert.reviewed_by = user
+    alert.reviewed_at = timezone.now()
+    alert.save()
+    ActivityLog.objects.create(user=user, action=f"Updated price alert #{alert.id} ({alert.symbol} -{alert.threshold_pct}%) to {alert.review_status}")
+    return JsonResponse({'success': True, 'review_status': alert.review_status})
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# IA CLIENT FOLDERS & PORTFOLIO ANALYSIS REPORT GENERATOR
+# ─────────────────────────────────────────────────────────────────────────────
+
+@csrf_exempt
+@require_GET
+def api_ia_client_folders_list(request):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    q = request.GET.get('q', '').strip()
+    qs = ClientFolder.objects.annotate(file_count=Count('files')).all()
+    if q:
+        qs = qs.filter(Q(name__icontains=q) | Q(client_email__icontains=q) | Q(client_code__icontains=q))
+    folders = [
+        {
+            'id': f.id,
+            'name': f.name,
+            'client_email': f.client_email,
+            'client_code': f.client_code,
+            'notes': f.notes,
+            'file_count': f.file_count,
+            'created_by': f.created_by.name if f.created_by else 'IA Team',
+            'updated_at': f.updated_at.strftime('%Y-%m-%d %H:%M'),
+        }
+        for f in qs
+    ]
+    return JsonResponse({'folders': folders})
+
+
+@csrf_exempt
+@require_POST
+def api_ia_client_folder_create(request):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    data = parse_request_json(request)
+    name = (data.get('name') or '').strip()
+    if not name:
+        return JsonResponse({'error': 'Client folder name is required.'}, status=400)
+    folder = ClientFolder.objects.create(
+        name=name,
+        client_email=(data.get('client_email') or '').strip(),
+        client_code=(data.get('client_code') or '').strip(),
+        notes=(data.get('notes') or '').strip(),
+        created_by=user,
+    )
+    return JsonResponse({'success': True, 'folder': {'id': folder.id, 'name': folder.name}})
+
+
+@csrf_exempt
+@require_POST
+def api_ia_client_folder_delete(request, pk):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    folder = get_object_or_404(ClientFolder, pk=pk)
+    folder.delete()
+    return JsonResponse({'success': True})
+
+
+@csrf_exempt
+@require_GET
+def api_ia_client_folder_files(request, pk):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    folder = get_object_or_404(ClientFolder, pk=pk)
+    files = [
+        {
+            'id': fl.id,
+            'folder_id': fl.folder_id,
+            'file_name': fl.file_name,
+            'file_type': fl.file_type,
+            'mime_type': fl.mime_type,
+            'file_size': fl.file_size,
+            'has_report_data': bool(fl.report_data),
+            'report_data': fl.report_data,
+            'uploaded_by': fl.uploaded_by.name if fl.uploaded_by else 'IA Team',
+            'created_at': fl.created_at.strftime('%Y-%m-%d %H:%M'),
+        }
+        for fl in folder.files.all()
+    ]
+    return JsonResponse({
+        'folder': {'id': folder.id, 'name': folder.name, 'client_email': folder.client_email, 'client_code': folder.client_code},
+        'files': files,
+    })
+
+
+@csrf_exempt
+@require_POST
+def api_ia_client_file_upload(request, pk):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    folder = get_object_or_404(ClientFolder, pk=pk)
+
+    if request.FILES.get('file'):
+        up = request.FILES['file']
+        raw = up.read()
+        b64 = base64.b64encode(raw).decode('ascii')
+        ext = os.path.splitext(up.name)[1].lower()
+        ftype = 'pdf' if ext == '.pdf' else ('excel' if ext in ('.xlsx', '.xls', '.csv') else 'other')
+        fl = ClientFolderFile.objects.create(
+            folder=folder,
+            file_name=up.name,
+            file_type=ftype,
+            mime_type=up.content_type or 'application/octet-stream',
+            file_size=len(raw),
+            file_base64=b64,
+            uploaded_by=user,
+        )
+    else:
+        data = parse_request_json(request)
+        fname = (data.get('file_name') or 'Document').strip()
+        b64 = data.get('file_base64') or ''
+        fl = ClientFolderFile.objects.create(
+            folder=folder,
+            file_name=fname,
+            file_type=data.get('file_type') or 'other',
+            mime_type=data.get('mime_type') or 'application/pdf',
+            file_size=len(b64),
+            file_base64=b64,
+            report_data=data.get('report_data'),
+            uploaded_by=user,
+        )
+    folder.save(update_fields=['updated_at'])
+    return JsonResponse({'success': True, 'file_id': fl.id, 'file_name': fl.file_name})
+
+
+@csrf_exempt
+@require_GET
+def api_ia_client_file_download(request, pk):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    fl = get_object_or_404(ClientFolderFile, pk=pk)
+    if not fl.file_base64:
+        return JsonResponse({'error': 'No binary file attached (use report viewer).'}, status=404)
+    raw = base64.b64decode(fl.file_base64)
+    resp = HttpResponse(raw, content_type=fl.mime_type or 'application/octet-stream')
+    resp['Content-Disposition'] = f'attachment; filename="{fl.file_name}"'
+    return resp
+
+
+@csrf_exempt
+@require_POST
+def api_ia_client_file_delete(request, pk):
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    fl = get_object_or_404(ClientFolderFile, pk=pk)
+    fl.delete()
+    return JsonResponse({'success': True})
+
+
+@csrf_exempt
+@require_POST
+def api_ia_portfolio_report_parse_excel(request):
+    """Parses client holdings Excel/CSV and enriches with live CMP & Sector via Yahoo Finance."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+    up = request.FILES.get('file')
+    if not up:
+        return JsonResponse({'error': 'Please upload an .xlsx or .csv file.'}, status=400)
+
+    raw_bytes = up.read()
+    fname = up.name.lower()
+    rows_dicts = []
+
+    try:
+        if fname.endswith('.csv'):
+            text = raw_bytes.decode('utf-8-sig', errors='ignore')
+            reader = csv.DictReader(io.StringIO(text))
+            rows_dicts = [dict(r) for r in reader]
+        else:
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
+            ws = wb.active
+            all_rows = list(ws.iter_rows(values_only=True))
+            if len(all_rows) >= 2:
+                headers = [str(h or '').strip() for h in all_rows[0]]
+                for r in all_rows[1:]:
+                    if any(v is not None and str(v).strip() != '' for v in r):
+                        rows_dicts.append({headers[i]: r[i] for i in range(min(len(headers), len(r))) if headers[i]})
+    except Exception as e:
+        return JsonResponse({'error': f'Could not parse file: {e}'}, status=400)
+
+    holdings = []
+    for rd in rows_dicts:
+        norm = {str(k).strip().lower(): v for k, v in rd.items() if k}
+        company = str(
+            norm.get('company') or norm.get('company name') or norm.get('stock') or norm.get('name') or norm.get('scrip') or ''
+        ).strip()
+        ticker = str(norm.get('ticker') or norm.get('symbol') or norm.get('isin') or '').strip().upper()
+        if not company and not ticker:
+            continue
+        qty = _safe_float(norm.get('qty') or norm.get('quantity') or norm.get('shares') or 0)
+        invested = _safe_float(norm.get('invested') or norm.get('invested amount') or norm.get('invested (rs)') or norm.get('buy value') or 0)
+        avg_price = _safe_float(norm.get('avg price') or norm.get('buy price') or norm.get('cost') or 0)
+        if invested <= 0 and qty > 0 and avg_price > 0:
+            invested = round(qty * avg_price, 2)
+        current_val = _safe_float(norm.get('current') or norm.get('current value') or norm.get('market value') or 0)
+        cmp_val = _safe_float(norm.get('cmp') or norm.get('current price') or norm.get('ltp') or 0)
+        action = str(norm.get('action') or norm.get('recommendation') or 'HOLD').strip()
+        sector = str(norm.get('sector') or '').strip()
+        is_etf = ('etf' in company.lower()) or ('bees' in company.lower()) or (str(norm.get('is_etf') or '').lower() in ('1', 'true', 'yes'))
+
+        if cmp_val <= 0 and (ticker or company):
+            try:
+                import yfinance as yf
+                sym = _format_ticker_symbol(ticker or company)
+                info = yf.Ticker(sym).info or {}
+                cmp_val = float(info.get('currentPrice') or info.get('regularMarketPrice') or 0)
+                if not sector:
+                    sector = info.get('sector') or 'Others'
+            except Exception:
+                pass
+
+        if current_val <= 0 and qty > 0 and cmp_val > 0:
+            current_val = round(qty * cmp_val, 2)
+        if current_val <= 0:
+            current_val = invested
+
+        pnl = round(current_val - invested, 2)
+        pnl_pct = round((pnl / invested) * 100, 2) if invested > 0 else 0.0
+        holdings.append({
+            'company': company or ticker,
+            'ticker': ticker,
+            'action': action,
+            'qty': qty,
+            'invested': round(invested, 2),
+            'current_value': round(current_val, 2),
+            'cmp': round(cmp_val, 2),
+            'pnl': pnl,
+            'pnl_pct': pnl_pct,
+            'sector': sector or 'Others',
+            'is_etf': is_etf,
+        })
+
+    return JsonResponse({'success': True, 'holdings': holdings})
+
+
+@csrf_exempt
+@require_POST
+def api_ia_portfolio_report_save(request):
+    """Saves generated Client Portfolio Review Report into the Client's Folder."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+
+    data = parse_request_json(request)
+    client_name = (data.get('client_name') or '').strip()
+    if not client_name:
+        return JsonResponse({'error': 'Client name is required.'}, status=400)
+
+    folder_id = data.get('folder_id')
+    folder = ClientFolder.objects.filter(pk=folder_id).first() if folder_id else None
+    if not folder:
+        folder = ClientFolder.objects.filter(name__iexact=client_name).first()
+    if not folder:
+        folder = ClientFolder.objects.create(name=client_name, created_by=user)
+
+    report_date = (data.get('report_date') or timezone.now().strftime('%d %B %Y')).strip()
+    file_name = (data.get('file_name') or f"{client_name} Portfolio Analysis {report_date}.pdf").strip()
+    fl = ClientFolderFile.objects.create(
+        folder=folder,
+        file_name=file_name,
+        file_type='portfolio_report',
+        mime_type='application/json',
+        file_size=len(json.dumps(data)),
+        report_data=data,
+        uploaded_by=user,
+    )
+    folder.save(update_fields=['updated_at'])
+    ActivityLog.objects.create(user=user, action=f"Saved Client Portfolio Review Report '{file_name}' in folder '{folder.name}'")
+    return JsonResponse({'success': True, 'folder_id': folder.id, 'folder_name': folder.name, 'file_id': fl.id})

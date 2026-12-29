@@ -105,5 +105,22 @@ urlpatterns = [
     path('ia/portfolio/columns', views.api_portfolio_columns, name='api_portfolio_columns'),
     path('ia/portfolio/import', views.api_portfolio_import, name='api_portfolio_import'),
     path('ia/portfolio/export', views.api_portfolio_export, name='api_portfolio_export'),
+
+    # PORTSCAN 360: Price Alert System (10/15/20/25%)
+    path('ia/alerts/config', views.api_ia_alert_config, name='api_ia_alert_config'),
+    path('ia/alerts/run-check', views.api_ia_alerts_run_check, name='api_ia_alerts_run_check'),
+    path('ia/alerts', views.api_ia_alerts_list, name='api_ia_alerts_list'),
+    path('ia/alerts/<int:pk>/review', views.api_ia_alert_review, name='api_ia_alert_review'),
+
+    # IA Client Folders & Portfolio Analysis Report Generator
+    path('ia/clients/folders', views.api_ia_client_folders_list, name='api_ia_client_folders_list'),
+    path('ia/clients/folders/create', views.api_ia_client_folder_create, name='api_ia_client_folder_create'),
+    path('ia/clients/folders/<int:pk>/delete', views.api_ia_client_folder_delete, name='api_ia_client_folder_delete'),
+    path('ia/clients/folders/<int:pk>/files', views.api_ia_client_folder_files, name='api_ia_client_folder_files'),
+    path('ia/clients/folders/<int:pk>/files/upload', views.api_ia_client_file_upload, name='api_ia_client_file_upload'),
+    path('ia/clients/files/<int:pk>/download', views.api_ia_client_file_download, name='api_ia_client_file_download'),
+    path('ia/clients/files/<int:pk>/delete', views.api_ia_client_file_delete, name='api_ia_client_file_delete'),
+    path('ia/portfolio-report/parse-excel', views.api_ia_portfolio_report_parse_excel, name='api_ia_portfolio_report_parse_excel'),
+    path('ia/portfolio-report/save', views.api_ia_portfolio_report_save, name='api_ia_portfolio_report_save'),
 ]
 

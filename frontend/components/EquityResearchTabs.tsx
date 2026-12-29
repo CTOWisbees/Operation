@@ -50,6 +50,18 @@ export function EquityResearchTabs({ rightSlot }: EquityResearchTabsProps) {
       icon: FileText,
       accent: 'slate',
     },
+    {
+      href: '/employee/equity-research-work/clients',
+      label: 'Client Folders',
+      icon: Briefcase,
+      accent: 'blue',
+    },
+    {
+      href: '/employee/equity-research-work/portfolio-report',
+      label: 'Client Portfolio Report',
+      icon: FileBarChart2,
+      accent: 'emerald',
+    },
   ];
 
   return (

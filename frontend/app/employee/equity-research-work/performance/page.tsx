@@ -145,6 +145,147 @@ export default function StockPerformanceTrackerPage() {
   const [calcResult, setCalcResult] = useState<any>(null);
   const [calcLoading, setCalcLoading] = useState(false);
 
+  // ── PORTSCAN 360 Price Alert System State ──
+  const [alerts, setAlerts] = useState<any[]>([]);
+  const [alertStatusFilter, setAlertStatusFilter] = useState<string>('All');
+  const [runningAlertCheck, setRunningAlertCheck] = useState(false);
+  const [showAlertConfigModal, setShowAlertConfigModal] = useState(false);
+  const [alertConfig, setAlertConfig] = useState<{
+    thresholds: number[];
+    recipient_emails: string;
+    notify_ia_users: boolean;
+    ia_team_emails: string[];
+    last_checked_at: string | null;
+  }>({
+    thresholds: [10, 15, 20, 25],
+    recipient_emails: '',
+    notify_ia_users: true,
+    ia_team_emails: [],
+    last_checked_at: null,
+  });
+  const [savingAlertConfig, setSavingAlertConfig] = useState(false);
+  const [reviewingAlertId, setReviewingAlertId] = useState<number | null>(null);
+  const [reviewDraftStatus, setReviewDraftStatus] = useState<string>('Reviewed');
+  const [reviewDraftComments, setReviewDraftComments] = useState<string>('');
+
+  const fetchAlerts = async (statusOverride?: string) => {
+    try {
+      const st = statusOverride ?? alertStatusFilter;
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const res = await fetch(`${baseUrl}/ia/alerts?review_status=${encodeURIComponent(st)}`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+      });
+      const data = await res.json();
+      if (res.ok && data.alerts) setAlerts(data.alerts);
+    } catch {}
+  };
+
+  const fetchAlertConfig = async () => {
+    try {
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const res = await fetch(`${baseUrl}/ia/alerts/config`, {
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setAlertConfig({
+          thresholds: data.thresholds || [10, 15, 20, 25],
+          recipient_emails: data.recipient_emails || '',
+          notify_ia_users: Boolean(data.notify_ia_users),
+          ia_team_emails: data.ia_team_emails || [],
+          last_checked_at: data.last_checked_at || null,
+        });
+      }
+    } catch {}
+  };
+
+  const handleRunPriceAlertCheck = async () => {
+    try {
+      setRunningAlertCheck(true);
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const res = await fetch(`${baseUrl}/ia/alerts/run-check`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setToastMessage(`Checked ${data.checked_count} active stocks — ${data.new_alerts_count} new alert(s) triggered & emailed to ${data.recipients_count} recipient(s).`);
+        fetchPerformanceData();
+        fetchAlerts();
+        fetchAlertConfig();
+      } else {
+        setToastMessage(data.error || 'Failed to run alert check.');
+      }
+    } catch {
+      setToastMessage('Error running price alert check.');
+    } finally {
+      setRunningAlertCheck(false);
+    }
+  };
+
+  const handleSaveAlertConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      setSavingAlertConfig(true);
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const res = await fetch(`${baseUrl}/ia/alerts/config`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-User-Auth': token || '',
+        },
+        body: JSON.stringify({
+          recipient_emails: alertConfig.recipient_emails,
+          notify_ia_users: alertConfig.notify_ia_users,
+          thresholds: alertConfig.thresholds,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setShowAlertConfigModal(false);
+        setToastMessage('Alert recipient configuration saved!');
+        fetchAlertConfig();
+      }
+    } finally {
+      setSavingAlertConfig(false);
+    }
+  };
+
+  const handleSubmitAlertReview = async (alertId: number) => {
+    try {
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const res = await fetch(`${baseUrl}/ia/alerts/${alertId}/review`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'X-User-Auth': token || '',
+        },
+        body: JSON.stringify({
+          review_status: reviewDraftStatus,
+          review_comments: reviewDraftComments,
+        }),
+      });
+      if (res.ok) {
+        setReviewingAlertId(null);
+        setToastMessage(`Alert #${alertId} marked as ${reviewDraftStatus}.`);
+        fetchAlerts();
+        fetchPerformanceData();
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    fetchAlerts('All');
+    fetchAlertConfig();
+  }, []);
+
   // ── Fetch Recommendations & Performance ──
   const fetchPerformanceData = async (dateOverride?: string) => {
     try {
@@ -635,6 +776,22 @@ export default function StockPerformanceTrackerPage() {
           >
             <UploadCloud className="w-3.5 h-3.5" />
             <span>Import Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleRunPriceAlertCheck}
+            disabled={runningAlertCheck}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/60 rounded-xl hover:bg-rose-100 transition cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${runningAlertCheck ? 'animate-spin' : ''}`} />
+            <span>{runningAlertCheck ? 'Checking Alerts...' : 'Run Price Alert Check'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => { fetchAlertConfig(); setShowAlertConfigModal(true); }}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl hover:bg-amber-100 transition cursor-pointer"
+          >
+            <span>Alert Recipients</span>
           </button>
           <button
             type="button"
@@ -1133,6 +1290,8 @@ export default function StockPerformanceTrackerPage() {
                   >
                     Increase/Decrease {sortCol === 'change' ? (sortDir === 'asc' ? '▲' : '▼') : '▾'}
                   </th>
+                  <th className="px-3 py-2.5 text-right border-r border-sky-800/50">Weekly (5-Sess)</th>
+                  <th className="px-3 py-2.5 text-center border-r border-sky-800/50">Alerts</th>
                   <th className="px-3 py-2.5 text-center border-r border-sky-800/50">Analysis Date / Source</th>
                   <th className="px-3 py-2.5 text-center">Actions</th>
                 </tr>
@@ -1170,6 +1329,24 @@ export default function StockPerformanceTrackerPage() {
                           }`}
                         >
                           {rec.return_pct.toFixed(1)}%
+                        </td>
+                        <td
+                          className={`px-3 py-2.5 text-right font-bold tabular-nums border-r border-slate-200 dark:border-slate-700/70 ${
+                            (rec.weekly_change_pct ?? 0) >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {rec.weekly_change_pct !== null && rec.weekly_change_pct !== undefined
+                            ? `${Number(rec.weekly_change_pct) >= 0 ? '+' : ''}${Number(rec.weekly_change_pct).toFixed(1)}%`
+                            : '—'}
+                        </td>
+                        <td className="px-3 py-2.5 text-center border-r border-slate-200 dark:border-slate-700/70">
+                          {Array.isArray(rec.active_alerts) && rec.active_alerts.length > 0 ? (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-black bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300">
+                              -{rec.active_alerts[0].threshold_pct}% ({rec.active_alerts[0].review_status})
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">OK</span>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-center border-r border-slate-200 dark:border-slate-700/70">
                           <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">{rec.recommendation_date}</div>
@@ -1795,6 +1972,206 @@ export default function StockPerformanceTrackerPage() {
                   className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold cursor-pointer disabled:opacity-50"
                 >
                   {importingBulk ? 'Importing & Fetching Live Prices...' : 'Import & Calculate Returns'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ── PORTSCAN 360 Price Decline Alert History & Review Panel ── */}
+      <div className="bg-white dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl p-5 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block" />
+              PORTSCAN 360 — Price Decline Alert History &amp; Review (10% / 15% / 20% / 25%)
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Monitors Active recommendations across 5-trading-session weekly change and return since recommendation. Emails IA users &amp; configured recipients.
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            {['All', 'Pending', 'Reviewed', 'Action Taken', 'Closed'].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => {
+                  setAlertStatusFilter(st);
+                  fetchAlerts(st);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                  alertStatusFilter === st
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900'
+                    : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {alerts.length === 0 ? (
+          <div className="p-8 text-center text-xs text-slate-400 border border-dashed border-slate-200 dark:border-slate-700 rounded-xl">
+            No price decline alerts recorded for filter &quot;{alertStatusFilter}&quot;. Click &quot;Run Price Alert Check&quot; to evaluate active recommendations.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left border-collapse">
+              <thead>
+                <tr className="bg-slate-50 dark:bg-slate-900/60 text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-200 dark:border-slate-700">
+                  <th className="px-3 py-2.5">Stock</th>
+                  <th className="px-3 py-2.5">Trigger Measure</th>
+                  <th className="px-3 py-2.5 text-center">Threshold</th>
+                  <th className="px-3 py-2.5 text-right">Ref / Latest</th>
+                  <th className="px-3 py-2.5 text-right">Drop %</th>
+                  <th className="px-3 py-2.5 text-center">Email</th>
+                  <th className="px-3 py-2.5 text-center">Review Status</th>
+                  <th className="px-3 py-2.5">Review Comments</th>
+                  <th className="px-3 py-2.5 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-700">
+                {alerts.map((al) => (
+                  <tr key={al.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/30">
+                    <td className="px-3 py-2.5 font-bold">
+                      <div>{al.company_name}</div>
+                      <div className="text-[10px] font-mono text-slate-400">{al.symbol} &bull; {al.created_at}</div>
+                    </td>
+                    <td className="px-3 py-2.5 text-[11px]">{al.reference_measure_label}</td>
+                    <td className="px-3 py-2.5 text-center">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-red-100 text-red-700">
+                        -{al.threshold_pct}%
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      ₹{Number(al.reference_price).toFixed(2)} → <strong>₹{Number(al.latest_close).toFixed(2)}</strong>
+                    </td>
+                    <td className="px-3 py-2.5 text-right font-black text-red-600 tabular-nums">
+                      {Number(al.trigger_pct).toFixed(2)}%
+                    </td>
+                    <td className="px-3 py-2.5 text-center">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${al.email_sent ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                        {al.email_sent ? 'Sent' : 'Skipped'}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-center">
+                      {reviewingAlertId === al.id ? (
+                        <select
+                          value={reviewDraftStatus}
+                          onChange={(e) => setReviewDraftStatus(e.target.value)}
+                          className="px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px]"
+                        >
+                          <option value="Pending">Pending</option>
+                          <option value="Reviewed">Reviewed</option>
+                          <option value="Action Taken">Action Taken</option>
+                          <option value="Closed">Closed</option>
+                        </select>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+                          {al.review_status}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 max-w-[220px]">
+                      {reviewingAlertId === al.id ? (
+                        <input
+                          value={reviewDraftComments}
+                          onChange={(e) => setReviewDraftComments(e.target.value)}
+                          placeholder="Add review comment..."
+                          className="w-full px-2 py-1 rounded border border-slate-300 dark:border-slate-600 bg-transparent text-[11px]"
+                        />
+                      ) : (
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate" title={al.review_comments}>
+                          {al.review_comments || (al.reviewed_by ? `Reviewed by ${al.reviewed_by}` : '—')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      {reviewingAlertId === al.id ? (
+                        <div className="flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleSubmitAlertReview(al.id)}
+                            className="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReviewingAlertId(null)}
+                            className="px-2 py-1 rounded border border-slate-300 text-[10px] font-bold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReviewingAlertId(al.id);
+                            setReviewDraftStatus(al.review_status);
+                            setReviewDraftComments(al.review_comments || '');
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-bold cursor-pointer"
+                        >
+                          Review
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* ── Alert Recipients Config Modal (Full-Viewport Portal) ── */}
+      {showAlertConfigModal && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
+              <h3 className="text-base font-black">PORTSCAN 360 Alert Recipients &amp; Thresholds</h3>
+              <button onClick={() => setShowAlertConfigModal(false)} className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveAlertConfig} className="space-y-4 text-xs">
+              <label className="flex items-center gap-2 font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={alertConfig.notify_ia_users}
+                  onChange={(e) => setAlertConfig({ ...alertConfig, notify_ia_users: e.target.checked })}
+                />
+                <span>Automatically email all IA-assigned users ({alertConfig.ia_team_emails.length} users)</span>
+              </label>
+              {alertConfig.ia_team_emails.length > 0 && (
+                <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 text-[11px] text-slate-500 break-words">
+                  IA Team: {alertConfig.ia_team_emails.join(', ')}
+                </div>
+              )}
+              <div>
+                <label className="block font-bold mb-1">Additional Recipients (Research / Admin / Compliance, comma-separated)</label>
+                <textarea
+                  rows={2}
+                  value={alertConfig.recipient_emails}
+                  onChange={(e) => setAlertConfig({ ...alertConfig, recipient_emails: e.target.value })}
+                  placeholder="compliance@wisbees.com, admin@wisbees.com"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 outline-none"
+                />
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Active Decline Thresholds: <strong>{alertConfig.thresholds.map((t) => `-${t}%`).join(', ')}</strong>
+              </div>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button type="button" onClick={() => setShowAlertConfigModal(false)} className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-bold cursor-pointer">
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingAlertConfig} className="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer disabled:opacity-50">
+                  {savingAlertConfig ? 'Saving...' : 'Save Configuration'}
                 </button>
               </div>
             </form>
