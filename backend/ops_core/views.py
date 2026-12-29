@@ -8373,7 +8373,7 @@ def api_ia_portfolio_report_parse_pdf(request):
     for tbl in all_tables:
         if not tbl or len(tbl) < 2:
             continue
-        hdr = ' '.join(str(c or '').lower().strip() for c in tbl[0])
+        hdr = ' '.join(' '.join(str(c or '').replace('\n', ' ').lower().split()) for c in tbl[0])
 
         # 1. Stock-wise Review table (continuation across pages may have data directly or header)
         if ('company' in hdr and 'invested' in hdr and 'current' in hdr and 'p&l' in hdr) or (
@@ -8432,7 +8432,7 @@ def api_ia_portfolio_report_parse_pdf(request):
                     }
 
         # 4. Proposed Portfolio Reallocation table
-        elif 'allocation' in hdr and 'shares to add' in hdr:
+        elif ('allocation' in hdr or 'allocated' in hdr) and ('shares' in hdr or 'cmp' in hdr):
             for row in tbl[1:]:
                 cells = [str(c or '').replace('\n', ' ').strip() for c in row]
                 if len(cells) >= 7 and cells[0] and cells[0].lower() != 'total':
@@ -8447,7 +8447,7 @@ def api_ia_portfolio_report_parse_pdf(request):
                     })
 
         # 5. Portfolio Valuation vs NIFTY 50 table
-        elif 'p/e ratio' in hdr and 'reference date' in hdr:
+        elif 'p/e' in hdr and 'metric' in hdr:
             for row in tbl[1:]:
                 cells = [str(c or '').replace('\n', ' ').strip() for c in row]
                 if len(cells) >= 2:
@@ -8456,6 +8456,16 @@ def api_ia_portfolio_report_parse_pdf(request):
                         portfolio_pe = str(_clean_num(cells[1]))
                     elif 'nifty 50' in lbl and 'premium' not in lbl:
                         nifty_pe = str(_clean_num(cells[1]))
+
+    # Regex fallback for P/E ratios if table header varied
+    if not portfolio_pe:
+        m_pe = re.search(r'Equity Portfolio\s+([\d.]+)x', full_text, re.IGNORECASE)
+        if m_pe:
+            portfolio_pe = m_pe.group(1)
+    if not nifty_pe:
+        m_nf = re.search(r'NIFTY 50\s+([\d.]+)x', full_text, re.IGNORECASE)
+        if m_nf:
+            nifty_pe = m_nf.group(1)
 
     # Merge exit_reason_map and exit_summary_map
     exit_recs = []
