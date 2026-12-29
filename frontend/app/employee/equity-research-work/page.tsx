@@ -1303,7 +1303,7 @@ export default function EquityResearchWorkPage() {
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className="space-y-5 max-w-4xl mx-auto animate-fadeIn pb-16 relative"
+      className="space-y-5 w-full animate-fadeIn pb-16 relative"
     >
 
       {/* ── Top Workspace Navigation Tabs ── */}
