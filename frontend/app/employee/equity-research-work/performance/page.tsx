@@ -52,6 +52,9 @@ interface Recommendation {
   stop_loss: number | null;
   time_horizon: string;
   current_price: number;
+  five_session_close?: number | null;
+  weekly_change_pct?: number | null;
+  active_alerts?: Array<{ id: number; reference_measure: string; threshold_pct: number; trigger_pct: number; review_status: string }>;
   last_price_update: string | null;
   status: string;
   exit_price: number | null;
