@@ -8275,3 +8275,245 @@ def api_ia_portfolio_report_save(request):
     folder.save(update_fields=['updated_at'])
     ActivityLog.objects.create(user=user, action=f"Saved Client Portfolio Review Report '{file_name}' in folder '{folder.name}'")
     return JsonResponse({'success': True, 'folder_id': folder.id, 'folder_name': folder.name, 'file_id': fl.id})
+
+
+def _clean_num(val):
+    if val is None:
+        return 0.0
+    s = re.sub(r'[^\d.\-]', '', str(val))
+    try:
+        return float(s) if s and s not in ('-', '.') else 0.0
+    except Exception:
+        return 0.0
+
+
+@csrf_exempt
+@require_POST
+def api_ia_portfolio_report_parse_pdf(request):
+    """Parses a client Portfolio Review PDF (WisBees format or any broker statement) into structured report data."""
+    user = get_current_user(request)
+    if not user:
+        return JsonResponse({'error': 'Unauthorized'}, status=401)
+    if not _user_has_ia_access(user):
+        return JsonResponse({'error': 'Access restricted to IA personnel and Admins.'}, status=403)
+
+    up = request.FILES.get('file')
+    if not up:
+        return JsonResponse({'error': 'Please upload a .pdf file.'}, status=400)
+
+    raw_bytes = up.read()
+    full_text = ''
+    all_tables = []
+
+    try:
+        import pdfplumber
+        with pdfplumber.open(io.BytesIO(raw_bytes)) as pdf:
+            for page in pdf.pages:
+                t = page.extract_text() or ''
+                full_text += t + '\n'
+                for tbl in (page.extract_tables() or []):
+                    if tbl:
+                        all_tables.append(tbl)
+    except Exception:
+        pass
+
+    if not full_text.strip():
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(raw_bytes))
+            for page in reader.pages:
+                full_text += (page.extract_text() or '') + '\n'
+        except Exception as e:
+            return JsonResponse({'error': f'Could not read PDF: {e}'}, status=400)
+
+    client_name = ''
+    report_date = ''
+    m_meta = re.search(r'Client:\s*([^|\n]+)\|\s*Date:\s*([^\n]+)', full_text, re.IGNORECASE)
+    if m_meta:
+        client_name = m_meta.group(1).strip()
+        report_date = m_meta.group(2).strip()
+
+    holdings = []
+    exit_reason_map = {}
+    exit_summary_map = {}
+    realloc_rows = []
+    portfolio_pe = ''
+    nifty_pe = ''
+    in_etf = False
+
+    # Build sector lookup from POPULAR_STOCKS
+    sector_lookup = {}
+    for ps in POPULAR_STOCKS:
+        nm = ps['name'].lower().replace(' limited', '').replace(' ltd', '').strip()
+        sector_lookup[nm] = ps.get('sector', 'Others')
+
+    def _guess_sector(comp, is_etf_flag):
+        if is_etf_flag:
+            return 'ETF / Index'
+        cl = comp.lower().strip()
+        for k, sec in sector_lookup.items():
+            if k in cl or cl in k:
+                return sec
+        if any(w in cl for w in ('bank', 'fin', 'cdsl', 'cams', 'lic', 'irfc')):
+            return 'Financial Services'
+        if any(w in cl for w in ('zinc', 'coal', 'nmdc')):
+            return 'Metals & Mining'
+        if any(w in cl for w in ('bel', 'electronics', 'cg power', 'action construction', 'elgi', 'solar', 'rail vikas', 'nbcc', 'sjvn', 'ireda', 'wabag')):
+            return 'Capital Goods'
+        if any(w in cl for w in ('colgate', 'itc', 'travel food')):
+            return 'Fast Moving Consumer Goods'
+        if any(w in cl for w in ('thyrocare', 'healthcare', 'jeena sikho', 'entero')):
+            return 'Healthcare'
+        if any(w in cl for w in ('tech', 'netweb', 'infosys', 'tcs', 'wipro')):
+            return 'Information Technology'
+        if any(w in cl for w in ('motors', 'mrf', 'motherson')):
+            return 'Automobile & Auto Components'
+        return 'Others'
+
+    for tbl in all_tables:
+        if not tbl or len(tbl) < 2:
+            continue
+        hdr = ' '.join(str(c or '').lower().strip() for c in tbl[0])
+
+        # 1. Stock-wise Review table (continuation across pages may have data directly or header)
+        if ('company' in hdr and 'invested' in hdr and 'current' in hdr and 'p&l' in hdr) or (
+            len(tbl[0]) == 6 and any('₹' in str(c or '') for c in tbl[0]) and 'quantity' not in hdr and 'allocated' not in hdr
+        ):
+            start_idx = 1 if 'company' in hdr else 0
+            for row in tbl[start_idx:]:
+                cells = [str(c or '').replace('\n', ' ').strip() for c in row]
+                if not cells or not cells[0]:
+                    continue
+                first_l = cells[0].lower()
+                if 'etf holdings' in first_l:
+                    in_etf = True
+                    continue
+                if 'total portfolio' in first_l or first_l == 'company':
+                    continue
+                if len(cells) >= 4:
+                    comp = cells[0]
+                    act = cells[1] if len(cells) > 1 and cells[1] else 'HOLD'
+                    inv = _clean_num(cells[2])
+                    cur = _clean_num(cells[3])
+                    is_etf_row = in_etf or ('etf' in comp.lower()) or ('bees' in comp.lower())
+                    if inv > 0 or cur > 0:
+                        holdings.append({
+                            'company': comp,
+                            'ticker': '',
+                            'action': act,
+                            'invested': round(inv, 2),
+                            'current_value': round(cur, 2),
+                            'sector': _guess_sector(comp, is_etf_row),
+                            'is_etf': is_etf_row,
+                        })
+
+        # 2. EXIT Recommendations table
+        elif 'reasoning' in hdr and 'company' in hdr:
+            for row in tbl[1:]:
+                cells = [str(c or '').replace('\n', ' ').strip() for c in row]
+                if len(cells) >= 3 and cells[0]:
+                    exit_reason_map[cells[0].lower()] = {
+                        'company': cells[0],
+                        'reasoning': cells[1],
+                        'action': cells[2] or 'EXIT',
+                    }
+
+        # 3. Total Exit Summary table
+        elif 'quantity' in hdr and 'exit value' in hdr:
+            for row in tbl[1:]:
+                cells = [str(c or '').replace('\n', ' ').strip() for c in row]
+                if len(cells) >= 5 and cells[0] and 'total exit' not in cells[0].lower():
+                    exit_summary_map[cells[0].lower()] = {
+                        'company': cells[0],
+                        'qty': _clean_num(cells[1]),
+                        'invested_amount': _clean_num(cells[2]),
+                        'current_price': _clean_num(cells[3]),
+                        'exit_value': _clean_num(cells[4]),
+                    }
+
+        # 4. Proposed Portfolio Reallocation table
+        elif 'allocation' in hdr and 'shares to add' in hdr:
+            for row in tbl[1:]:
+                cells = [str(c or '').replace('\n', ' ').strip() for c in row]
+                if len(cells) >= 7 and cells[0] and cells[0].lower() != 'total':
+                    realloc_rows.append({
+                        'stock': cells[0],
+                        'current_value': _clean_num(cells[1]),
+                        'allocation_weight': _clean_num(cells[2]),
+                        'allocated_amount': _clean_num(cells[3]),
+                        'cmp': _clean_num(cells[4]),
+                        'shares_to_add': int(_clean_num(cells[5])),
+                        'estimated_purchase': _clean_num(cells[6]),
+                    })
+
+        # 5. Portfolio Valuation vs NIFTY 50 table
+        elif 'p/e ratio' in hdr and 'reference date' in hdr:
+            for row in tbl[1:]:
+                cells = [str(c or '').replace('\n', ' ').strip() for c in row]
+                if len(cells) >= 2:
+                    lbl = cells[0].lower()
+                    if 'equity portfolio' in lbl:
+                        portfolio_pe = str(_clean_num(cells[1]))
+                    elif 'nifty 50' in lbl and 'premium' not in lbl:
+                        nifty_pe = str(_clean_num(cells[1]))
+
+    # Merge exit_reason_map and exit_summary_map
+    exit_recs = []
+    all_exit_keys = list(dict.fromkeys(list(exit_reason_map.keys()) + list(exit_summary_map.keys())))
+    for k in all_exit_keys:
+        rm = exit_reason_map.get(k, {})
+        sm = exit_summary_map.get(k, {})
+        exit_recs.append({
+            'company': rm.get('company') or sm.get('company') or k.title(),
+            'reasoning': rm.get('reasoning') or '',
+            'action': rm.get('action') or 'EXIT',
+            'qty': sm.get('qty', 0),
+            'invested_amount': sm.get('invested_amount', 0),
+            'current_price': sm.get('current_price', 0),
+            'exit_value': sm.get('exit_value', 0),
+        })
+
+    # Fallback: If not a WisBees table PDF, use Groq LLM to extract holdings from text
+    if not holdings and full_text.strip() and os.environ.get('GROQ_API_KEY'):
+        try:
+            from groq import Groq
+            gclient = Groq(api_key=os.environ.get('GROQ_API_KEY'))
+            prompt = (
+                "Extract client portfolio holdings from this text into strict JSON with keys: "
+                "client_name, report_date, holdings (list of {company, action, invested, current_value, sector, is_etf}). "
+                "Return ONLY valid JSON.\n\n" + full_text[:10000]
+            )
+            chat = gclient.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1,
+            )
+            raw_json = chat.choices[0].message.content.strip()
+            raw_json = re.sub(r'^```json\s*|\s*```$', '', raw_json)
+            parsed = json.loads(raw_json)
+            if isinstance(parsed, dict):
+                client_name = client_name or parsed.get('client_name', '')
+                report_date = report_date or parsed.get('report_date', '')
+                for h in parsed.get('holdings', []):
+                    holdings.append({
+                        'company': str(h.get('company') or ''),
+                        'ticker': '',
+                        'action': str(h.get('action') or 'HOLD'),
+                        'invested': _clean_num(h.get('invested')),
+                        'current_value': _clean_num(h.get('current_value')),
+                        'sector': str(h.get('sector') or 'Others'),
+                        'is_etf': bool(h.get('is_etf')),
+                    })
+        except Exception:
+            pass
+
+    return JsonResponse({
+        'success': True,
+        'client_name': client_name or os.path.splitext(up.name)[0],
+        'report_date': report_date or timezone.now().strftime('%d %B %Y'),
+        'holdings': holdings,
+        'exit_recs': exit_recs,
+        'realloc_rows': realloc_rows,
+        'portfolio_pe': portfolio_pe or '21.93',
+        'nifty_pe': nifty_pe or '20.48',
+    })

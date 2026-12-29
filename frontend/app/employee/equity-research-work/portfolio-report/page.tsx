@@ -97,9 +97,11 @@ export default function ClientPortfolioReportPage() {
   const [niftyPE, setNiftyPE] = useState('20.48');
 
   const [importing, setImporting] = useState(false);
+  const [importingPdf, setImportingPdf] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState('');
   const excelRef = useRef<HTMLInputElement>(null);
+  const pdfRef = useRef<HTMLInputElement>(null);
 
   const showToast = (m: string) => {
     setToast(m);
@@ -181,6 +183,41 @@ export default function ClientPortfolioReportPage() {
       showToast('Error importing Excel file.');
     } finally {
       setImporting(false);
+    }
+  };
+
+  const handlePdfUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setImportingPdf(true);
+      const baseUrl = getOpsBaseUrl().replace(/\/$/, '');
+      const token = localStorage.getItem('ops_token');
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch(`${baseUrl}/ia/portfolio-report/parse-pdf`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'X-User-Auth': token || '' },
+        body: fd,
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        if (data.client_name) setClientName(data.client_name);
+        if (data.report_date) setReportDate(data.report_date);
+        if (Array.isArray(data.holdings) && data.holdings.length > 0) setHoldings(data.holdings);
+        if (Array.isArray(data.exit_recs) && data.exit_recs.length > 0) setExitRecs(data.exit_recs);
+        if (Array.isArray(data.realloc_rows) && data.realloc_rows.length > 0) setReallocRows(data.realloc_rows);
+        if (data.portfolio_pe) setPortfolioPE(String(data.portfolio_pe));
+        if (data.nifty_pe) setNiftyPE(String(data.nifty_pe));
+        showToast(`Imported ${data.holdings?.length || 0} holdings from PDF for ${data.client_name}!`);
+      } else {
+        showToast(data.error || 'Failed to parse PDF.');
+      }
+    } catch {
+      showToast('Error importing PDF file.');
+    } finally {
+      setImportingPdf(false);
     }
   };
 
@@ -296,6 +333,7 @@ export default function ClientPortfolioReportPage() {
 
         <div className="flex items-center gap-2 flex-wrap">
           <input ref={excelRef} type="file" accept=".xlsx,.xls,.csv" onChange={handleExcelUpload} className="hidden" />
+          <input ref={pdfRef} type="file" accept=".pdf" onChange={handlePdfUpload} className="hidden" />
           <button
             type="button"
             onClick={() => excelRef.current?.click()}
@@ -303,7 +341,16 @@ export default function ClientPortfolioReportPage() {
             className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
           >
             <UploadCloud className="w-4 h-4" />
-            {importing ? 'Importing Excel...' : 'Import Holdings Excel'}
+            {importing ? 'Importing Excel...' : 'Import Excel'}
+          </button>
+          <button
+            type="button"
+            onClick={() => pdfRef.current?.click()}
+            disabled={importingPdf}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+          >
+            <UploadCloud className="w-4 h-4" />
+            {importingPdf ? 'Importing PDF...' : 'Import PDF'}
           </button>
 
           <button

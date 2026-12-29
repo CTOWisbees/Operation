@@ -121,6 +121,7 @@ urlpatterns = [
     path('ia/clients/files/<int:pk>/download', views.api_ia_client_file_download, name='api_ia_client_file_download'),
     path('ia/clients/files/<int:pk>/delete', views.api_ia_client_file_delete, name='api_ia_client_file_delete'),
     path('ia/portfolio-report/parse-excel', views.api_ia_portfolio_report_parse_excel, name='api_ia_portfolio_report_parse_excel'),
+    path('ia/portfolio-report/parse-pdf', views.api_ia_portfolio_report_parse_pdf, name='api_ia_portfolio_report_parse_pdf'),
     path('ia/portfolio-report/save', views.api_ia_portfolio_report_save, name='api_ia_portfolio_report_save'),
 ]
 
